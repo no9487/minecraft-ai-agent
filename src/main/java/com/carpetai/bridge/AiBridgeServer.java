@@ -2,6 +2,8 @@ package com.carpetai.bridge;
 
 import com.carpetai.CarpetAiMod;
 import com.carpetai.bot.FakePlayerController;
+import com.carpetai.skill.SkillDefinition;
+import com.carpetai.skill.SkillManager;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -12,19 +14,27 @@ import com.sun.net.httpserver.HttpServer;
 import net.minecraft.server.MinecraftServer;
 
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Map;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -34,11 +44,18 @@ import java.util.concurrent.atomic.AtomicLong;
 public class AiBridgeServer {
     private static final Gson GSON = new GsonBuilder().create();
     private static final int MAX_RECENT_EVENTS = 100;
+    private static final int MAX_ACTION_BODY_BYTES = 16 * 1024;
+    private static final int MAX_ACTIONS_PER_EVENT = 12;
+    private static final long ACTION_GRANT_LIFETIME_MS = TimeUnit.MINUTES.toMillis(5);
+    private static final String TOKEN_HEADER = "X-Carpet-AI-Token";
 
     private final MinecraftServer mcServer;
     private final int port;
+    private final Map<Long, ActionGrant> actionGrants = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastSayAt = new ConcurrentHashMap<>();
     private HttpServer httpServer;
     private ExecutorService executor;
+    private String authToken;
     private final List<SseClient> sseClients = new CopyOnWriteArrayList<>();
     private final Deque<JsonObject> recentEvents = new ArrayDeque<>();
     private final AtomicLong eventSeq = new AtomicLong(0);
@@ -52,12 +69,19 @@ public class AiBridgeServer {
         if (httpServer != null) {
             return;
         }
+        authToken = System.getenv("CARPET_AI_BRIDGE_TOKEN");
+        if (authToken != null) authToken = authToken.trim();
+        if (authToken == null || authToken.length() < 32) {
+            authToken = null;
+            throw new IOException("Set CARPET_AI_BRIDGE_TOKEN to a shared secret of at least 32 characters before starting the bridge.");
+        }
         executor = Executors.newVirtualThreadPerTaskExecutor();
         httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         httpServer.setExecutor(executor);
 
         httpServer.createContext("/health", this::handleHealth);
         httpServer.createContext("/bots", this::handleBots);
+        httpServer.createContext("/skills", this::handleSkills);
         httpServer.createContext("/action", this::handleAction);
         httpServer.createContext("/events", this::handleEventsSse);
         httpServer.createContext("/events/recent", this::handleRecentEvents);
@@ -97,6 +121,7 @@ public class AiBridgeServer {
         envelope.addProperty("type", eventType);
         envelope.addProperty("timestamp", Instant.now().toString());
         envelope.add("data", payload);
+        registerActionGrant(id, eventType, payload);
 
         synchronized (recentEvents) {
             recentEvents.addLast(envelope);
@@ -117,6 +142,7 @@ public class AiBridgeServer {
     }
 
     private void handleHealth(HttpExchange exchange) throws IOException {
+        if (!authorize(exchange)) return;
         if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
             sendJson(exchange, 405, errorJson("Method not allowed"));
             return;
@@ -130,6 +156,7 @@ public class AiBridgeServer {
     }
 
     private void handleBots(HttpExchange exchange) throws IOException {
+        if (!authorize(exchange)) return;
         if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
             sendJson(exchange, 405, errorJson("Method not allowed"));
             return;
@@ -149,17 +176,38 @@ public class AiBridgeServer {
     }
 
     private void handleAction(HttpExchange exchange) throws IOException {
+        if (!authorize(exchange)) return;
         if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
             sendJson(exchange, 405, errorJson("Method not allowed"));
             return;
         }
-        String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        String body;
+        try {
+            body = readLimitedBody(exchange, MAX_ACTION_BODY_BYTES);
+        } catch (BodyTooLargeException e) {
+            exchange.getRequestBody().close();
+            sendJson(exchange, 413, errorJson("Request body exceeds 16 KiB"));
+            return;
+        }
         JsonObject req;
         try {
             req = JsonParser.parseString(body).getAsJsonObject();
         } catch (Exception e) {
             sendJson(exchange, 400, errorJson("Invalid JSON body: " + e.getMessage()));
             return;
+        }
+
+        String validationError = validateActionGrant(req);
+        if (validationError != null) {
+            sendJson(exchange, 403, errorJson(validationError));
+            return;
+        }
+        if ("say".equalsIgnoreCase(stringValue(req, "command")) || "chat".equalsIgnoreCase(stringValue(req, "command"))) {
+            String sayError = validateSay(req);
+            if (sayError != null) {
+                sendJson(exchange, 429, errorJson(sayError));
+                return;
+            }
         }
 
         try {
@@ -175,6 +223,7 @@ public class AiBridgeServer {
     }
 
     private void handleRecentEvents(HttpExchange exchange) throws IOException {
+        if (!authorize(exchange)) return;
         if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
             sendJson(exchange, 405, errorJson("Method not allowed"));
             return;
@@ -192,6 +241,7 @@ public class AiBridgeServer {
     }
 
     private void handleEventsSse(HttpExchange exchange) throws IOException {
+        if (!authorize(exchange)) return;
         if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
             sendJson(exchange, 405, errorJson("Method not allowed"));
             return;
@@ -211,6 +261,147 @@ public class AiBridgeServer {
         }
     }
 
+    private void handleSkills(HttpExchange exchange) throws IOException {
+        if (!authorize(exchange)) return;
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendJson(exchange, 405, errorJson("Method not allowed"));
+            return;
+        }
+        try {
+            JsonArray skills = mcServer.submit(this::skillCatalogJson).get(3, TimeUnit.SECONDS);
+            JsonObject response = new JsonObject();
+            response.addProperty("ok", true);
+            response.add("skills", skills);
+            sendJson(exchange, 200, response);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            sendJson(exchange, 500, errorJson("Interrupted"));
+        } catch (ExecutionException | TimeoutException e) {
+            sendJson(exchange, 500, errorJson("Skill query failed: " + e.getMessage()));
+        }
+    }
+
+    private JsonArray skillCatalogJson() {
+        JsonArray skills = new JsonArray();
+        for (SkillDefinition definition : SkillManager.get().skills()) {
+            JsonObject skill = new JsonObject();
+            skill.addProperty("name", definition.name());
+            skill.addProperty("description", definition.description());
+            JsonObject params = new JsonObject();
+            definition.params().forEach((name, spec) -> {
+                JsonObject param = new JsonObject();
+                param.addProperty("type", spec.type());
+                param.addProperty("required", spec.required());
+                if (spec.defaultValue() != null) param.add("default", GSON.toJsonTree(spec.defaultValue()));
+                params.add(name, param);
+            });
+            skill.add("params", params);
+            skills.add(skill);
+        }
+        return skills;
+    }
+
+    private boolean authorize(HttpExchange exchange) throws IOException {
+        String origin = exchange.getRequestHeaders().getFirst("Origin");
+        if (origin != null && !isAllowedOrigin(origin)) {
+            sendJson(exchange, 403, errorJson("Origin is not allowed"));
+            return false;
+        }
+        String supplied = exchange.getRequestHeaders().getFirst(TOKEN_HEADER);
+        if (supplied == null || !MessageDigest.isEqual(
+                authToken.getBytes(StandardCharsets.UTF_8), supplied.getBytes(StandardCharsets.UTF_8))) {
+            sendJson(exchange, 401, errorJson("Missing or invalid bridge token"));
+            return false;
+        }
+        return true;
+    }
+
+    private boolean isAllowedOrigin(String origin) {
+        try {
+            URI uri = URI.create(origin);
+            String host = uri.getHost();
+            boolean localHost = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host);
+            return "http".equalsIgnoreCase(uri.getScheme()) && localHost && uri.getPort() == port;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private void registerActionGrant(long id, String eventType, JsonObject payload) {
+        if (!"chat_command".equals(eventType) && !"bot_damaged".equals(eventType)) return;
+        long now = System.currentTimeMillis();
+        actionGrants.entrySet().removeIf(entry -> entry.getValue().expiresAt < now || entry.getValue().uses.get() >= MAX_ACTIONS_PER_EVENT);
+        String bot = payload.has("bot") ? payload.get("bot").getAsString() : "";
+        if (bot.isBlank() && payload.has("name")) bot = payload.get("name").getAsString();
+        String sender = payload.has("sender") ? payload.get("sender").getAsString() : "";
+        if (!bot.isBlank()) actionGrants.put(id, new ActionGrant(bot, sender, now + ACTION_GRANT_LIFETIME_MS));
+    }
+
+    private String validateActionGrant(JsonObject req) {
+        if (!req.has("eventId") || !req.get("eventId").isJsonPrimitive()) return "Missing eventId for action authorization";
+        long eventId;
+        try {
+            eventId = req.get("eventId").getAsLong();
+        } catch (RuntimeException e) {
+            return "Invalid eventId";
+        }
+        ActionGrant grant = actionGrants.get(eventId);
+        if (grant == null || grant.expiresAt < System.currentTimeMillis()) return "Action authorization expired";
+        String requestedBot = stringValue(req, "bot");
+        if (!grant.bot.equalsIgnoreCase(requestedBot)) return "Action target does not match the event bot";
+        if ("look".equalsIgnoreCase(stringValue(req, "command")) && req.has("targetPlayer")
+                && !grant.sender.isBlank() && !grant.sender.equalsIgnoreCase(stringValue(req, "targetPlayer"))) {
+            return "Look target does not match the requesting player";
+        }
+        if ("spawn".equalsIgnoreCase(stringValue(req, "command")) && req.has("nearPlayer")
+                && !grant.sender.isBlank() && !grant.sender.equalsIgnoreCase(stringValue(req, "nearPlayer"))) {
+            return "Spawn anchor does not match the requesting player";
+        }
+        int uses;
+        do {
+            uses = grant.uses.get();
+            if (uses >= MAX_ACTIONS_PER_EVENT) return "Action limit reached for event";
+        } while (!grant.uses.compareAndSet(uses, uses + 1));
+        return null;
+    }
+
+    private String validateSay(JsonObject req) {
+        String message = stringValue(req, "message");
+        if (message.length() > 160 || message.indexOf('\n') >= 0 || message.indexOf('\r') >= 0) {
+            return "say messages must be at most 160 characters on one line";
+        }
+        String bot = stringValue(req, "bot").toLowerCase(java.util.Locale.ROOT);
+        long now = System.currentTimeMillis();
+        Long previous = lastSayAt.putIfAbsent(bot, now);
+        if (previous != null) {
+            if (now - previous < 2000 || !lastSayAt.replace(bot, previous, now)) return "say is rate limited to one message every 2 seconds per bot";
+        }
+        return null;
+    }
+
+    private static String readLimitedBody(HttpExchange exchange, int maxBytes) throws IOException, BodyTooLargeException {
+        String contentLength = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (contentLength != null) {
+            try {
+                if (Long.parseLong(contentLength) > maxBytes) throw new BodyTooLargeException();
+            } catch (NumberFormatException e) {
+                throw new IOException("Invalid Content-Length", e);
+            }
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(Math.min(maxBytes, 4096));
+        byte[] chunk = new byte[4096];
+        int read;
+        while ((read = exchange.getRequestBody().read(chunk)) != -1) {
+            if (buffer.size() + read > maxBytes) throw new BodyTooLargeException();
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toString(StandardCharsets.UTF_8);
+    }
+
+    private static String stringValue(JsonObject object, String key) {
+        return object.has(key) && object.get(key).isJsonPrimitive() ? object.get(key).getAsString() : "";
+    }
+
     private void sendJson(HttpExchange exchange, int status, JsonObject body) throws IOException {
         byte[] bytes = GSON.toJson(body).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
@@ -227,26 +418,58 @@ public class AiBridgeServer {
         return obj;
     }
 
-    private static final class SseClient {
+    private static final class ActionGrant {
+        private final String bot;
+        private final String sender;
+        private final long expiresAt;
+        private final AtomicInteger uses = new AtomicInteger();
+
+        private ActionGrant(String bot, String sender, long expiresAt) {
+            this.bot = bot;
+            this.sender = sender;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    private static final class BodyTooLargeException extends Exception {}
+
+    private final class SseClient {
+        private final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(128);
+        private final AtomicBoolean closed = new AtomicBoolean();
         private final HttpExchange exchange;
         private final OutputStream out;
+        private final Thread writer;
 
         SseClient(HttpExchange exchange) {
             this.exchange = exchange;
             this.out = exchange.getResponseBody();
+            this.writer = Thread.ofVirtual().name("carpet-ai-sse-writer").unstarted(this::writeLoop);
+            this.writer.start();
         }
 
-        synchronized boolean send(byte[] data) {
+        boolean send(byte[] data) {
+            return !closed.get() && queue.offer(data);
+        }
+
+        private void writeLoop() {
             try {
-                out.write(data);
-                out.flush();
-                return true;
+                while (!closed.get()) {
+                    byte[] data = queue.poll(15, TimeUnit.SECONDS);
+                    if (data == null) data = ": keepalive\n\n".getBytes(StandardCharsets.UTF_8);
+                    out.write(data);
+                    out.flush();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             } catch (IOException e) {
-                return false;
+                sseClients.remove(this);
+                close();
             }
         }
 
         void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            writer.interrupt();
             try {
                 exchange.close();
             } catch (Exception ignored) {

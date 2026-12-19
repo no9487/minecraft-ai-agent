@@ -7,7 +7,10 @@ import carpet.helpers.EntityPlayerActionPack.Action;
 import carpet.helpers.EntityPlayerActionPack.ActionType;
 import carpet.patches.EntityPlayerMPFake;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.carpetai.skill.SkillDefinition;
+import com.carpetai.skill.SkillManager;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
@@ -101,6 +104,7 @@ public class FakePlayerController {
             case "drop" -> handleDrop(server, req, botName);
             case "mount" -> handleMount(server, req, botName);
             case "dismount" -> handleDismount(server, botName);
+            case "run_skill" -> handleRunSkill(server, req, botName);
             default -> error("Unknown command: " + cmd);
         };
     }
@@ -121,6 +125,9 @@ public class FakePlayerController {
         }
         if (botName.length() > 16) {
             return error("Bot name must be <= 16 characters");
+        }
+        if (!botName.matches("[A-Za-z0-9_]{1,16}")) {
+            return error("Bot name may contain only letters, numbers, and underscores");
         }
         if (server.getPlayerList().getPlayerByName(botName) != null || EntityPlayerMPFake.isSpawningPlayer(botName)) {
             return error("Player or bot '" + botName + "' is already online or spawning");
@@ -187,6 +194,9 @@ public class FakePlayerController {
         String message = getString(req, "message", "");
         if (message.isBlank()) {
             return error("Missing 'message' for say");
+        }
+        if (message.length() > 160 || message.indexOf('\n') >= 0 || message.indexOf('\r') >= 0) {
+            return error("say messages must be at most 160 characters on one line");
         }
         String speaker = botName.isBlank() ? "AI-Bot" : botName;
         Component formatted = Component.literal("[" + speaker + "] ")
@@ -337,6 +347,67 @@ public class FakePlayerController {
         }
         actionPack(bot).dismount();
         return ok("Dismounted '" + botName + "'");
+    }
+
+    private static JsonObject handleRunSkill(MinecraftServer server, JsonObject req, String botName) {
+        if (findFakePlayer(server, botName) == null) {
+            return error("Fake player not found: " + botName);
+        }
+        String skillName = getString(req, "skill", "");
+        SkillManager manager = SkillManager.get();
+        SkillDefinition definition = manager.definition(skillName);
+        if (definition == null) {
+            return error("Unknown skill: " + skillName);
+        }
+
+        java.util.Map<String, Object> params = new java.util.LinkedHashMap<>();
+        if (req.has("params") && req.get("params").isJsonObject()) {
+            req.getAsJsonObject("params").entrySet().forEach(entry -> params.put(entry.getKey(), jsonValue(entry.getValue())));
+        }
+        for (String supplied : params.keySet()) {
+            if (!definition.params().containsKey(supplied)) {
+                return error("Unknown parameter '" + supplied + "' for skill " + skillName);
+            }
+        }
+        java.util.Map<String, Object> bound = definition.bindParams(params);
+        for (var entry : definition.params().entrySet()) {
+            if (entry.getValue().required() && !bound.containsKey(entry.getKey())) {
+                return error("Missing required parameter '" + entry.getKey() + "' for skill " + skillName);
+            }
+        }
+
+        boolean insert = req.has("insert") && req.get("insert").getAsBoolean();
+        boolean started;
+        if (insert) {
+            int priority = req.has("priority") ? Math.clamp(req.get("priority").getAsInt(), 0, 100) : 50;
+            started = manager.insert(server, botName, skillName, params, priority);
+        } else {
+            started = manager.start(server, botName, skillName, params);
+        }
+        if (!started) return error("Skill could not be started: " + skillName);
+        JsonObject response = ok((insert ? "Inserted " : "Started ") + skillName + " for " + botName);
+        response.addProperty("bot", botName);
+        response.addProperty("skill", skillName);
+        response.addProperty("status", manager.status(botName));
+        return response;
+    }
+
+    private static Object jsonValue(JsonElement value) {
+        if (value == null || value.isJsonNull()) return null;
+        if (value.isJsonPrimitive()) {
+            var primitive = value.getAsJsonPrimitive();
+            if (primitive.isBoolean()) return primitive.getAsBoolean();
+            if (primitive.isNumber()) return primitive.getAsNumber();
+            return primitive.getAsString();
+        }
+        if (value.isJsonArray()) {
+            java.util.List<Object> values = new java.util.ArrayList<>();
+            value.getAsJsonArray().forEach(element -> values.add(jsonValue(element)));
+            return values;
+        }
+        java.util.Map<String, Object> values = new java.util.LinkedHashMap<>();
+        value.getAsJsonObject().entrySet().forEach(entry -> values.put(entry.getKey(), jsonValue(entry.getValue())));
+        return values;
     }
 
     public static EntityPlayerActionPack actionPack(EntityPlayerMPFake bot) {

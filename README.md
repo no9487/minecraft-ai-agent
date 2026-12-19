@@ -29,10 +29,14 @@ Use a Java 25 JDK. The distributable is written to `build/libs/carpet-ai-agent-<
 Start a Minecraft world/server with the mod, then open a terminal in this repository and run:
 
 ```powershell
-py agent/agent.py
+python agent/agent.py
 ```
 
-The bridge defaults to `http://127.0.0.1:8765`. To use an LLM, configure one provider key through environment variables or `agent/.env` (do not commit secrets): `GEMINI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`. Without a key, the example agent uses simple keyword rules. Set `CARPET_AI_BRIDGE` to change the bridge URL.
+The bridge defaults to `http://127.0.0.1:8765` and requires a shared `CARPET_AI_BRIDGE_TOKEN` of at least 32 characters. Set it in the Minecraft server process environment before starting the server, and add the same value to `agent/.env`. A browser or other local client must also send it in the `X-Carpet-AI-Token` header. The server rejects non-local `Origin` headers. Copy [`agent/.env.example`](agent/.env.example) to `agent/.env` if needed, then fill in the token and provider configuration. Keep `.env` private and never put API keys in the example file.
+
+In PowerShell, generate a token with `python -c "import secrets; print(secrets.token_hex(32))"`, set it in the current shell before launching the server with `$env:CARPET_AI_BRIDGE_TOKEN = "<generated-value>"`, and put the same value in `agent/.env`. A Minecraft launcher started from another process will not inherit that shell variable; configure the variable for the launcher process or the user environment before starting it. The default `/carpetai aiAgentRequireOp` setting is `true`, so only operators can trigger `@bot` chat requests unless an administrator changes that rule.
+
+Configure the provider API key and a model name that the provider currently supports. The project intentionally does not hard-code model defaults. Gemini requests use the `x-goog-api-key` header rather than a query parameter. Without an API key, the example agent uses simple keyword rules. Set `CARPET_AI_BRIDGE` to change the bridge URL.
 
 ## In-game commands
 
@@ -94,15 +98,18 @@ The HTTP bridge binds to loopback by default. Endpoints:
 
 - `GET /health` — bridge health and SSE client count
 - `GET /bots` — online fake-player state
+- `GET /skills` — loaded skill names, descriptions, and parameter definitions
 - `GET /events` — SSE stream
 - `GET /events/recent` — recent event history
-- `POST /action` — execute a JSON bot action (`spawn`, `kill`, `say`, `stop`, `look`, `move`, `action`, `hotbar`, `drop`, `mount`, `dismount`)
+- `POST /action` — execute an authorized JSON bot action, including `run_skill`
 
-Do not expose the bridge to untrusted networks; it has no authentication. Change its port with `/carpetai aiAgentPort <port>`.
+All endpoints require `X-Carpet-AI-Token`. Actions must include the `eventId` from a recent `chat_command` or `bot_damaged` event and target that event's bot; each event authorizes at most 12 actions for five minutes. Action bodies are limited to 16 KiB, and bot speech is limited to 160 characters and one message per two seconds. The server runs bot actions and skill requests on the Minecraft server thread. The bridge binds only to loopback; do not expose it to untrusted networks. Change its port with `/carpetai aiAgentPort <port>`.
 
 ## Troubleshooting
 
 - `java -version` must report Java 25 or newer for the build.
 - If `/aiagent skill list` is empty, check that YAML files are in the active world's `carpetai/skills` folder and run `/aiagent skill reload`.
 - If chat commands are received but no plan is produced, confirm `py agent/agent.py` is running and the bridge URL/port match.
+- If the bridge fails to start, set `CARPET_AI_BRIDGE_TOKEN` in the Minecraft server process environment and make sure the same token is in `agent/.env`.
+- Choose a model name that is currently available for the configured provider; the model catalog changes over time.
 - Make sure Fabric API and Carpet versions match Minecraft 26.1.

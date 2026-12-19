@@ -35,7 +35,7 @@ public class CarpetAiSettings {
     @Rule(
             categories = {AI_CATEGORY, RuleCategory.FEATURE}
     )
-    public static boolean aiAgentRequireOp = false;
+    public static boolean aiAgentRequireOp = true;
 
     @Rule(categories = {AI_CATEGORY, RuleCategory.FEATURE})
     public static boolean aiAgentVerboseStatus = false;

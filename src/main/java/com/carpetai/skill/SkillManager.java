@@ -7,7 +7,13 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 
-/** Per-bot non-blocking task scheduler and shared skill blackboards. */
+/**
+ * Per-bot non-blocking task scheduler and shared skill blackboards.
+ *
+ * <p>This manager is intentionally server-thread confined; its maps are not synchronized.
+ * Tick callbacks and Brigadier commands already run on the server thread. HTTP bridge
+ * actions and skill catalog reads must be marshalled through {@code server.submit(...)}.
+ */
 public final class SkillManager {
     private static final SkillManager INSTANCE = new SkillManager();
     public static SkillManager get() { return INSTANCE; }
