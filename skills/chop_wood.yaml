@@ -1,0 +1,12 @@
+name: chop_wood
+description: Chop nearby tree logs up to count (works with axe or bare hand) and collect dropped wood
+params:
+  count: {type: int, default: 8}
+  radius: {type: int, default: 16}
+steps:
+  - call: mine_vein
+    params:
+      block: log
+      count: "${params.count}"
+      radius: "${params.radius}"
+      require_tool: false

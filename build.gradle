@@ -37,10 +37,24 @@ dependencies {
 
 processResources {
 	def version = project.version
+	def skillFiles = fileTree("skills").matching { include "*.yaml", "*.yml" }
+	def skillNames = skillFiles.files.collect { it.name }.sort()
 	inputs.property "version", version
+	inputs.files(skillFiles)
 
 	filesMatching("fabric.mod.json") {
 		expand "version": version
+	}
+
+	from("skills") {
+		include "*.yaml", "*.yml"
+		into "carpetai/default_skills"
+	}
+
+	doLast {
+		def outDir = new File(destinationDir, "carpetai/default_skills")
+		outDir.mkdirs()
+		new File(outDir, "index.txt").setText(skillNames.join("\n") + "\n", "UTF-8")
 	}
 }
 

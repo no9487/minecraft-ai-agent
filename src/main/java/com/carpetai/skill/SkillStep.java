@@ -155,16 +155,27 @@ public sealed interface SkillStep permits
         }
     }
 
-    record RepeatStep(int times, List<SkillStep> body) implements SkillStep {
+    record RepeatStep(Object rawTimes, List<SkillStep> body) implements SkillStep {
         @Override
         public RuntimeNode instantiate(SkillContext ctx, SkillRegistry registry) {
+            Object resolved = ctx.resolveValue(rawTimes);
+            int parsed = 1;
+            if (resolved instanceof Number n) {
+                parsed = n.intValue();
+            } else if (resolved != null) {
+                try {
+                    parsed = Integer.parseInt(String.valueOf(resolved).trim());
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            final int maxIterations = parsed < 0 ? Integer.MAX_VALUE : parsed;
             return new RuntimeNode() {
                 private int iteration = 0;
                 private RuntimeNode activeChild = null;
 
                 @Override
                 public SkillStatus tick(SkillContext c) {
-                    while (iteration < times) {
+                    while (iteration < maxIterations) {
                         if (activeChild == null) {
                             activeChild = new SequenceStep(body).instantiate(c, registry);
                         }
@@ -197,9 +208,13 @@ public sealed interface SkillStep permits
         @Override public RuntimeNode instantiate(SkillContext ctx, SkillRegistry registry) {
             return new RuntimeNode() {
                 private RuntimeNode child=new SequenceStep(body).instantiate(ctx,registry);
-                private final RuntimeNode condition=until==null?null:new ActionStep(until,conditionArgs==null?Map.of():conditionArgs).instantiate(ctx,registry);
                 @Override public SkillStatus tick(SkillContext c){
-                    if(condition!=null){SkillStatus done=condition.tick(c);if(done==SkillStatus.SUCCESS)return SkillStatus.SUCCESS;if(done==SkillStatus.FAILURE)c.setError("");}
+                    if(until!=null&&!until.isBlank()){
+                        RuntimeNode condition=new ActionStep(until,conditionArgs==null?Map.of():conditionArgs).instantiate(c,registry);
+                        SkillStatus done=condition.tick(c);
+                        if(done==SkillStatus.SUCCESS)return SkillStatus.SUCCESS;
+                        if(done==SkillStatus.FAILURE)c.setError("");
+                    }
                     SkillStatus status=child.tick(c);
                     if(status==SkillStatus.RUNNING)return status;
                     if(status==SkillStatus.FAILURE&&!c.lastError().isBlank())c.setError("");

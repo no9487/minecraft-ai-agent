@@ -6,7 +6,7 @@ YAML skills are loaded from the active world's save directory:
 <world save>/carpetai/skills/
 ```
 
-Create the directory if it does not exist. Put one `.yaml` or `.yml` file in it for each skill, then run `/aiagent skill reload` in game. The `skills/` folder beside the source code is documentation/examples only; copy the YAML file into the active world's save directory above.
+Create the directory if it does not exist, or let the mod populate it automatically: bundled default `.yaml` skills are exported to `<world save>/carpetai/skills/` on server load and on `/aiagent skill reload` whenever a file does not already exist (existing user-modified files are never overwritten).
 
 ## Minimal example
 
@@ -49,6 +49,11 @@ The retained behavior primitives are:
 - `move_to`, `safe_move_to`, or `fast_move_to` with `x`, `y`, `z`, optional `tolerance`
 - `look_at` with `x`, `y`, `z`
 - `hand`, `eat`, `use`, `attack`, `inventory`, `set_var`
+- `mine_block` / `break_block` (realistic survival mining with tool auto-selection and crack animation), `place_block`, `plant_crop` / `replant`, `has_seed`
+- `craft` (2×2 inventory crafting and 3×3 nearby `minecraft:crafting_table` recipe crafting)
+- `find_water` / `find_fishing_spot` and `fish_once` / `fish` (casts fishing rod, detects bites via `FishingHookAccessor`, reels in)
+- `find_block`, `reset_block_targets`, `skip_block_target`, `counter_reached`
+- `resolve_waypoint` / `get_waypoint` and `set_waypoint` (reads/writes named locations in `config/carpetai/waypoints.json`)
 - `stop` and `swim_stroke` for basic control
 - `inspect_surroundings` / `perceive` for sensor snapshots
 - `read_container` / `inspect_container` to read a nearby container's slots and item counts into the blackboard
@@ -56,7 +61,7 @@ The retained behavior primitives are:
 - `query_entity_data` to snapshot an entity's server-side entity data into the blackboard as SNBT text
 - `queue_report` for reporting scheduler state
 
-Complex behavior is expressed in YAML using `loop`, `sequence`, `fallback`, and `call`. Composite skills include `collect_drops`, `follow_player`, `kill_monster`, `garrison`, `home`, and `find_safe_place`. They compose sensor actions with the retained movement/item/combat actions; these are no longer implemented as monolithic Java behavior handlers. `inventory` transfers items between the bot's 36 main/hotbar slots and a nearby container. Crafting, block breaking/placing, farming, and fishing remain unavailable.
+Complex behavior is expressed in YAML using `loop`, `repeat`, `sequence`, `fallback`, and `call`. Composite skills include `collect_drops`, `follow_player`, `kill_monster`, `garrison`, `home`, `find_safe_place`, `fish`, `mine_vein`, `chop_wood`, `craft`, `farm`, and `go_to_waypoint`. They compose sensor actions with the retained movement/item/combat/gathering/crafting actions; these are no longer implemented as monolithic Java behavior handlers. `inventory` transfers items between the bot's 36 main/hotbar slots and a nearby container.
 
 ## Commands
 
@@ -73,7 +78,10 @@ Complex behavior is expressed in YAML using `loop`, `sequence`, `fallback`, and 
 - `/aiagent skill skip <bot>` — abort the current atomic action and advance to the next step
 - `/aiagent skill debug <bot>` — print current bot, inventory, nearby entities/blocks, alerts, and active skill state directly in chat (no external agent required)
 - `/aiagent skill stop <bot>` — abort its current skill
-- `/aiagent skill reload` — reload YAML files from the active world
+- `/aiagent skill reload` — export any missing bundled defaults and reload YAML files from the active world
+- `/aiagent waypoint set <name> [<x> <y> <z>]` — save a named waypoint at your position or explicit coordinates
+- `/aiagent waypoint list` — list saved waypoints
+- `/aiagent waypoint remove <name>` — delete a saved waypoint
 
 ## Included examples
 
@@ -95,8 +103,16 @@ Complex behavior is expressed in YAML using `loop`, `sequence`, `fallback`, and 
 - `use.yaml` — use the held item on the block at coordinates
 - `attack.yaml` — attack the nearest entity matching a name or entity ID
 - `kill_monster.yaml` — find hostile mobs, skip individual targets when navigation fails, attack reachable targets, and eat when health/hunger crosses its configured threshold
-- `garrison.yaml` — remain at coordinates, detect nearby hostile mobs, run the hunt behavior, then resume guarding
-- `home.yaml` — idle at coordinates and find/use a nearby bed at night
+- `garrison.yaml` — remain at a named waypoint or coordinates, detect nearby hostile mobs, run the hunt behavior, then return to guarding
+- `home.yaml` — idle at a named waypoint or coordinates and find/use a nearby bed at night
+- `go_to_waypoint.yaml` — navigate safely to a saved named waypoint (`waypoint=home`, etc.)
+- `fish.yaml` — locate nearby open water and dry shore, walk to shore, and catch `count` fish
+- `mine_block.yaml` — walk within reach of `(x, y, z)`, equip the best tool, and mine the block
+- `mine_vein.yaml` — search and mine matching blocks (`ore`, `log`, `#minecraft:logs`, `coal_ore,deepslate_coal_ore`, etc.) up to `count`, skipping unreachable targets and collecting drops
+- `chop_wood.yaml` — chop up to `count` nearby tree logs (works bare-handed or with an axe) and collect drops
+- `place_block.yaml` — walk within reach of `(x, y, z)` and place an item block from inventory
+- `craft.yaml` — walk to a nearby crafting table if present and craft `count` of `item` (2×2 or 3×3 recipes)
+- `farm.yaml` — harvest mature crops, replant seeds immediately, collect drops, and fill empty farmland
 
 Per-bot blackboard values are shared across skills during the server session. `inspect_surroundings` writes the latest full perception object to `last_inspect` and a short text version to `last_inspect_summary`. `set_var` lets a skill publish another key/value. Inspect the board using `/aiagent skill board <bot>`.
 

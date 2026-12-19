@@ -1,7 +1,14 @@
 package com.carpetai.skill;
 
+import com.carpetai.CarpetAiMod;
 import com.carpetai.bot.FakePlayerController;
+import com.carpetai.bridge.AiBridgeServer;
 import com.carpetai.perception.WorldPerception;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import net.minecraft.server.MinecraftServer;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -114,9 +121,161 @@ public final class SkillManager {
                     if(stack!=null&&stack.isEmpty())suspended.remove(name);
                     if(result==SkillStatus.SUCCESS)active.ctx.chatDone(active.ctx.lastReport().isBlank()?"技能完成":active.ctx.lastReport());
                     else active.ctx.chatFail(active.ctx.lastError().isBlank()?"技能失敗":active.ctx.lastError());
+                    publishSkillLifecycleEvent(name,active,result);
                 }
             }
         }
+    }
+
+    private void publishSkillLifecycleEvent(String bot, Task finishedTask, SkillStatus status) {
+        AiBridgeServer bridge = CarpetAiMod.getBridge();
+        if (bridge == null) {
+            return;
+        }
+        JsonObject payload = new JsonObject();
+        payload.addProperty("bot", bot);
+        payload.addProperty("skill", finishedTask.skill);
+        payload.addProperty("status", status.name());
+        payload.addProperty("ticks", finishedTask.ctx.totalTicks());
+        if (status == SkillStatus.SUCCESS) {
+            payload.addProperty("report", finishedTask.ctx.lastReport());
+        } else {
+            payload.addProperty("error", finishedTask.ctx.lastError());
+        }
+        Task next = tasks.get(bot);
+        if (next != null) {
+            payload.addProperty("nextSkill", next.skill);
+        }
+        bridge.publishEvent(status == SkillStatus.SUCCESS ? "skill_finished" : "skill_failed", payload);
+    }
+
+    public String activeSkillName(String bot) {
+        Task t = tasks.get(bot);
+        return t == null ? "" : t.skill;
+    }
+
+    public JsonArray listSkillsJson() {
+        JsonArray arr = new JsonArray();
+        for (SkillDefinition def : registry.all()) {
+            JsonObject obj = new JsonObject();
+            obj.addProperty("name", def.name());
+            obj.addProperty("description", def.description());
+            JsonObject paramsObj = new JsonObject();
+            for (var entry : def.params().entrySet()) {
+                JsonObject p = new JsonObject();
+                p.addProperty("type", entry.getValue().type());
+                p.addProperty("required", entry.getValue().required());
+                p.add("default", toJsonElement(entry.getValue().defaultValue(), false));
+                paramsObj.add(entry.getKey(), p);
+            }
+            obj.add("params", paramsObj);
+            arr.add(obj);
+        }
+        return arr;
+    }
+
+    public JsonObject botSkillStateJson(String bot, boolean fullBlackboard) {
+        JsonObject obj = new JsonObject();
+        obj.addProperty("bot", bot);
+        Task t = tasks.get(bot);
+        obj.addProperty("active", t != null);
+        obj.addProperty("skill", t == null ? "" : t.skill);
+        obj.addProperty("currentAction", t == null ? "idle" : t.ctx.currentAction());
+        obj.addProperty("actionElapsedMs", t == null ? 0L : t.ctx.actionElapsedMs());
+        obj.addProperty("skillTicks", t == null ? 0 : t.ctx.totalTicks());
+
+        JsonArray stackArr = new JsonArray();
+        if (t != null) {
+            List<String> snap = t.ctx.callStackSnapshot();
+            Collections.reverse(snap);
+            for (String frame : snap) {
+                stackArr.add(frame);
+            }
+        }
+        obj.add("callStack", stackArr);
+
+        JsonArray suspendedArr = new JsonArray();
+        Deque<Task> susp = suspended.get(bot);
+        if (susp != null) {
+            for (Task s : susp) {
+                suspendedArr.add(s.skill);
+            }
+        }
+        obj.add("suspended", suspendedArr);
+
+        JsonArray queueArr = new JsonArray();
+        var q = queues.get(bot);
+        if (q != null && !q.isEmpty()) {
+            q.stream()
+                    .sorted(Comparator.comparingInt(QueuedSkill::priority).reversed().thenComparingLong(QueuedSkill::order))
+                    .forEach(item -> {
+                        JsonObject qo = new JsonObject();
+                        qo.addProperty("skill", item.skill);
+                        qo.addProperty("priority", item.priority);
+                        queueArr.add(qo);
+                    });
+        }
+        obj.add("queue", queueArr);
+        obj.add("blackboard", serializeBlackboard(blackboard(bot), fullBlackboard));
+        return obj;
+    }
+
+    private static JsonObject serializeBlackboard(Map<String, Object> board, boolean full) {
+        JsonObject out = new JsonObject();
+        for (var entry : board.entrySet()) {
+            String key = entry.getKey();
+            Object val = entry.getValue();
+            if (!full) {
+                if ("last_inspect".equals(key) || "container_data".equals(key) || "entity_data".equals(key)) {
+                    continue;
+                }
+                if (val instanceof JsonObject && !key.endsWith("_summary")) {
+                    continue;
+                }
+            }
+            out.add(key, toJsonElement(val, full));
+        }
+        return out;
+    }
+
+    private static JsonElement toJsonElement(Object val, boolean full) {
+        if (val == null) {
+            return JsonNull.INSTANCE;
+        }
+        if (val instanceof JsonElement je) {
+            return je;
+        }
+        if (val instanceof Boolean b) {
+            return new JsonPrimitive(b);
+        }
+        if (val instanceof Number n) {
+            return new JsonPrimitive(n);
+        }
+        if (val instanceof String s) {
+            if (!full && s.length() > 300) {
+                return new JsonPrimitive(s.substring(0, 300) + "...");
+            }
+            return new JsonPrimitive(s);
+        }
+        if (val instanceof Collection<?> col) {
+            JsonArray arr = new JsonArray();
+            int count = 0;
+            for (Object item : col) {
+                if (!full && count++ >= 20) {
+                    break;
+                }
+                arr.add(toJsonElement(item, full));
+            }
+            return arr;
+        }
+        if (val instanceof Map<?, ?> map) {
+            JsonObject obj = new JsonObject();
+            for (var e : map.entrySet()) {
+                obj.add(String.valueOf(e.getKey()), toJsonElement(e.getValue(), full));
+            }
+            return obj;
+        }
+        return new JsonPrimitive(String.valueOf(val));
     }
     private static boolean isPersistent(String skill){return skill.equals("home")||skill.equals("garrison")||skill.equals("follow_player");}
     private record Task(String skill,SkillContext ctx,SkillStep.RuntimeNode node,Map<String,Object> params,long startedTick){}

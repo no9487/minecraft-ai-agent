@@ -1,0 +1,19 @@
+name: craft
+description: Walk to a nearby crafting table if available, then craft the requested item and quantity
+params:
+  item: {type: string, required: true}
+  count: {type: int, default: 1}
+  radius: {type: int, default: 12}
+steps:
+  - fallback:
+      - sequence:
+          - action: find_block
+            args: {block: crafting_table, radius: "${params.radius}", prefix: table, ignore_skipped: true}
+          - action: move_to
+            args: {x: "${vars.table_x}", y: "${vars.table_y}", z: "${vars.table_z}", tolerance: 3}
+      - action: wait_ticks
+        args: {ticks: 1}
+  - action: craft
+    args:
+      item: "${params.item}"
+      count: "${params.count}"

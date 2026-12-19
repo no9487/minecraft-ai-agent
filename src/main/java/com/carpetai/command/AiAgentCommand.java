@@ -7,6 +7,7 @@ import com.carpetai.bridge.AiBridgeServer;
 import com.carpetai.chat.ChatTriggerHandler;
 import com.carpetai.skill.SkillManager;
 import com.carpetai.perception.WorldPerception;
+import com.carpetai.waypoint.WaypointManager;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -84,6 +85,63 @@ public final class AiAgentCommand {
             for(String line:json.split("\\R"))c.getSource().sendSuccess(()->Component.literal(line),false);return 1;
         })));
         root.then(skill);
+
+        var waypoint = literal("waypoint");
+        waypoint.then(literal("list").executes(c -> {
+            var arr = WaypointManager.listJson();
+            if (arr.isEmpty()) {
+                c.getSource().sendSuccess(() -> Component.literal("[CarpetAI] 目前尚未設定任何地標"), false);
+                return 0;
+            }
+            c.getSource().sendSuccess(() -> Component.literal("[CarpetAI] 地標列表 (" + arr.size() + "):"), false);
+            for (var el : arr) {
+                var o = el.getAsJsonObject();
+                String line = " - " + o.get("name").getAsString() + " @ " + o.get("dimension").getAsString()
+                        + " (" + Math.round(o.get("x").getAsDouble()) + ", " + Math.round(o.get("y").getAsDouble()) + ", " + Math.round(o.get("z").getAsDouble()) + ")";
+                c.getSource().sendSuccess(() -> Component.literal(line), false);
+            }
+            return arr.size();
+        }));
+        waypoint.then(literal("set").then(argument("name", StringArgumentType.word())
+                .executes(c -> {
+                    ServerPlayer p = c.getSource().getPlayer();
+                    if (p == null) {
+                        c.getSource().sendFailure(Component.literal("請由玩家執行或明確指定 x y z 座標"));
+                        return 0;
+                    }
+                    String name = StringArgumentType.getString(c, "name");
+                    String dim = p.level().dimension().identifier().toString();
+                    WaypointManager.set(name, dim, p.getX(), p.getY(), p.getZ(), p.getYRot(), p.getXRot());
+                    c.getSource().sendSuccess(() -> Component.literal("[CarpetAI] 已儲存地標 " + name + " -> (" + p.blockPosition().getX() + ", " + p.blockPosition().getY() + ", " + p.blockPosition().getZ() + ")"), false);
+                    return 1;
+                })
+                .then(argument("x", IntegerArgumentType.integer())
+                        .then(argument("y", IntegerArgumentType.integer())
+                                .then(argument("z", IntegerArgumentType.integer())
+                                        .executes(c -> {
+                                            String name = StringArgumentType.getString(c, "name");
+                                            int x = IntegerArgumentType.getInteger(c, "x");
+                                            int y = IntegerArgumentType.getInteger(c, "y");
+                                            int z = IntegerArgumentType.getInteger(c, "z");
+                                            String dim = c.getSource().getLevel().dimension().identifier().toString();
+                                            WaypointManager.set(name, dim, x + 0.5, y, z + 0.5, 0.0F, 0.0F);
+                                            c.getSource().sendSuccess(() -> Component.literal("[CarpetAI] 已儲存地標 " + name + " -> (" + x + ", " + y + ", " + z + ")"), false);
+                                            return 1;
+                                        }))))));
+        waypoint.then(literal("remove").then(argument("name", StringArgumentType.word())
+                .suggests((c, b) -> SharedSuggestionProvider.suggest(waypointNames(), b))
+                .executes(c -> {
+                    String name = StringArgumentType.getString(c, "name");
+                    boolean removed = WaypointManager.remove(name);
+                    if (!removed) {
+                        c.getSource().sendFailure(Component.literal("[CarpetAI] 找不到地標: " + name));
+                        return 0;
+                    }
+                    c.getSource().sendSuccess(() -> Component.literal("[CarpetAI] 已移除地標: " + name), false);
+                    return 1;
+                })));
+        root.then(waypoint);
+
         dispatcher.register(root);
 
         // Carpet owns /player. Brigadier merges same-named nodes, so this exact path
@@ -132,9 +190,18 @@ public final class AiAgentCommand {
         for(var entry:def.params().entrySet())if(!used.contains(entry.getKey())){
             if(entry.getKey().equals("player")){
                 for(var player:source.getServer().getPlayerList().getPlayers())if(!(player instanceof carpet.patches.EntityPlayerMPFake))suggestions.add("player="+player.getName().getString());
+            }else if(entry.getKey().equals("waypoint")){
+                for(String wpName:waypointNames())suggestions.add("waypoint="+wpName);
+                suggestions.add("waypoint=");
             }else suggestions.add(entry.getKey()+"="+(entry.getValue().defaultValue()==null?"":entry.getValue().defaultValue()));
         }
         return SharedSuggestionProvider.suggest(suggestions,tokenBuilder);
+    }
+
+    private static java.util.List<String> waypointNames(){
+        java.util.List<String> names=new java.util.ArrayList<>();
+        for(var el:WaypointManager.listJson())names.add(el.getAsJsonObject().get("name").getAsString());
+        return names;
     }
     private static java.util.Map<String,Object> parseSkillParams(String raw){
         java.util.Map<String,Object> result=new java.util.HashMap<>();

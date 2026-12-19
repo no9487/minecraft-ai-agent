@@ -5,6 +5,7 @@ import com.carpetai.CarpetAiMod;
 import com.carpetai.CarpetAiSettings;
 import com.carpetai.bot.FakePlayerController;
 import com.carpetai.bridge.AiBridgeServer;
+import com.carpetai.skill.SkillManager;
 import com.google.gson.JsonObject;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.minecraft.commands.Commands;
@@ -55,6 +56,7 @@ public final class ChatTriggerHandler {
         // Immediate local safety stop so the bot freezes right away even before external AI responds
         String lowerInstr = parsed.instruction().toLowerCase(Locale.ROOT);
         if (lowerInstr.equals("stop") || lowerInstr.equals("停") || lowerInstr.equals("停止") || lowerInstr.equals("停下")) {
+            SkillManager.get().stop(parsed.botName());
             EntityPlayerMPFake bot = FakePlayerController.findFakePlayer(server, parsed.botName());
             if (bot != null) {
                 FakePlayerController.actionPack(bot).stopAll();

@@ -1,0 +1,18 @@
+name: mine_block
+description: Move within interaction range of a block coordinate, select the best tool, and mine it
+params:
+  x: {type: int, required: true}
+  y: {type: int, required: true}
+  z: {type: int, required: true}
+  auto_tool: {type: boolean, default: true}
+  require_tool: {type: boolean, default: true}
+steps:
+  - action: move_to
+    args: {x: "${params.x}", y: "${params.y}", z: "${params.z}", tolerance: 4}
+  - action: mine_block
+    args:
+      x: "${params.x}"
+      y: "${params.y}"
+      z: "${params.z}"
+      auto_tool: "${params.auto_tool}"
+      require_tool: "${params.require_tool}"

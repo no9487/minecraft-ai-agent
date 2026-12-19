@@ -1,0 +1,12 @@
+name: go_to_waypoint
+description: Navigate safely to a named waypoint saved via /aiagent waypoint set
+params:
+  waypoint: {type: string, default: "home"}
+  tolerance: {type: int, default: 1}
+steps:
+  - action: resolve_waypoint
+    args: {waypoint: "${params.waypoint}", prefix: wp}
+  - action: safe_move_to
+    args: {x: "${vars.wp_x}", y: "${vars.wp_y}", z: "${vars.wp_z}", tolerance: "${params.tolerance}"}
+  - action: say
+    args: {message: "已抵達地標 ${params.waypoint} (${vars.wp_x}, ${vars.wp_y}, ${vars.wp_z})。"}

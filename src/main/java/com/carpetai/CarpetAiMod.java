@@ -9,6 +9,7 @@ import com.carpetai.bridge.AiBridgeServer;
 import com.carpetai.chat.ChatTriggerHandler;
 import com.carpetai.command.AiAgentCommand;
 import com.carpetai.skill.SkillManager;
+import com.carpetai.waypoint.WaypointManager;
 import com.google.gson.JsonObject;
 import com.mojang.brigadier.CommandDispatcher;
 import net.fabricmc.api.ModInitializer;
@@ -42,6 +43,7 @@ public class CarpetAiMod implements ModInitializer, CarpetExtension {
         settingsManager = new SettingsManager(version, MOD_ID, "Carpet AI Agent");
         CarpetServer.manageExtension(this);
 
+        WaypointManager.load();
         ChatTriggerHandler.register();
         ServerTickEvents.END_SERVER_TICK.register(server -> SkillManager.get().tick(server));
         registerEntityEvents();
@@ -81,6 +83,7 @@ public class CarpetAiMod implements ModInitializer, CarpetExtension {
 
     @Override
     public void onServerLoaded(MinecraftServer server) {
+        WaypointManager.load();
         try {
             SkillManager.get().load(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("carpetai").resolve("skills"));
         } catch (IOException e) {

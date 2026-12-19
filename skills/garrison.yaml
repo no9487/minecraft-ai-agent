@@ -1,13 +1,24 @@
 name: garrison
-description: Move to a post, poll for hostiles, insert the hunt skill, then return to guarding
+description: Move to a named waypoint or post coordinates, poll for hostiles, run hunt, then resume guarding
 params:
+  waypoint: {type: string, default: ""}
   x: {type: int, default: 0}
   y: {type: int, default: 64}
   z: {type: int, default: 0}
   radius: {type: int, default: 16}
 steps:
+  - fallback:
+      - action: resolve_waypoint
+        args: {waypoint: "${params.waypoint}", prefix: post_pos}
+      - sequence:
+          - action: set_var
+            args: {key: post_pos_x, value: "${params.x}"}
+          - action: set_var
+            args: {key: post_pos_y, value: "${params.y}"}
+          - action: set_var
+            args: {key: post_pos_z, value: "${params.z}"}
   - action: move_to
-    args: {x: "${params.x}", y: "${params.y}", z: "${params.z}"}
+    args: {x: "${vars.post_pos_x}", y: "${vars.post_pos_y}", z: "${vars.post_pos_z}"}
   - loop:
       steps:
         - fallback:
@@ -16,5 +27,7 @@ steps:
                   args: {radius: "${params.radius}"}
                 - call: kill_monster
                   params: {radius: "${params.radius}"}
+                - action: move_to
+                  args: {x: "${vars.post_pos_x}", y: "${vars.post_pos_y}", z: "${vars.post_pos_z}"}
             - action: wait_ticks
               args: {ticks: 20}

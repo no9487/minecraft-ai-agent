@@ -1,11 +1,22 @@
 name: home
-description: "Composite home loop: return to the home point; at night find and use a bed"
+description: "Composite home loop: return to a named waypoint or home coordinates; at night find and use a bed"
 params:
+  waypoint: {type: string, default: ""}
   x: {type: int, default: 0}
   y: {type: int, default: 64}
   z: {type: int, default: 0}
   radius: {type: int, default: 16}
 steps:
+  - fallback:
+      - action: resolve_waypoint
+        args: {waypoint: "${params.waypoint}", prefix: home_pos}
+      - sequence:
+          - action: set_var
+            args: {key: home_pos_x, value: "${params.x}"}
+          - action: set_var
+            args: {key: home_pos_y, value: "${params.y}"}
+          - action: set_var
+            args: {key: home_pos_z, value: "${params.z}"}
   - loop:
       steps:
         - fallback:
@@ -21,6 +32,6 @@ steps:
                   args: {ticks: 200}
             - sequence:
                 - action: move_to
-                  args: {x: "${params.x}", y: "${params.y}", z: "${params.z}"}
+                  args: {x: "${vars.home_pos_x}", y: "${vars.home_pos_y}", z: "${vars.home_pos_z}"}
                 - action: wait_ticks
                   args: {ticks: 20}

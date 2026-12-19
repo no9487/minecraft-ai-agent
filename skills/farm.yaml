@@ -1,0 +1,62 @@
+name: farm
+description: Harvest mature crops, replant seeds, collect dropped produce, and fill empty farmland
+params:
+  radius: {type: int, default: 16}
+  seed: {type: string, default: "auto"}
+steps:
+  - action: reset_block_targets
+  - loop:
+      until: idle_timeout
+      args: {timer: last_crop_at, seconds: 60}
+      steps:
+        - fallback:
+            - sequence:
+                - action: find_block
+                  args: {block: mature_crop, radius: "${params.radius}", prefix: crop}
+                - fallback:
+                    - sequence:
+                        - action: move_to
+                          args: {x: "${vars.crop_x}", y: "${vars.crop_y}", z: "${vars.crop_z}", tolerance: 2}
+                        - action: mine_block
+                          args: {x: "${vars.crop_x}", y: "${vars.crop_y}", z: "${vars.crop_z}", auto_tool: false, require_tool: false}
+                        - fallback:
+                            - action: plant_crop
+                              args: {x: "${vars.crop_x}", y: "${vars.crop_y}", z: "${vars.crop_z}", seed: "${params.seed}"}
+                            - action: wait_ticks
+                              args: {ticks: 2}
+                    - sequence:
+                        - action: skip_block_target
+                          args: {prefix: crop}
+                        - action: wait_ticks
+                          args: {ticks: 2}
+            - action: set_var
+              args: {key: last_crop_at, value: 0}
+  - call: collect_drops
+    params: {radius: "${params.radius}"}
+  - action: reset_block_targets
+    args: {keep_counts: true}
+  - loop:
+      until: idle_timeout
+      args: {timer: last_farm_at, seconds: 60}
+      steps:
+        - fallback:
+            - sequence:
+                - action: has_seed
+                  args: {seed: "${params.seed}"}
+                - action: find_block
+                  args: {block: farmland_empty, radius: "${params.radius}", prefix: farm}
+                - fallback:
+                    - sequence:
+                        - action: move_to
+                          args: {x: "${vars.farm_x}", y: "${vars.farm_y}", z: "${vars.farm_z}", tolerance: 2}
+                        - action: plant_crop
+                          args: {x: "${vars.farm_x}", y: "${vars.farm_y}", z: "${vars.farm_z}", seed: "${params.seed}"}
+                    - sequence:
+                        - action: skip_block_target
+                          args: {prefix: farm}
+                        - action: wait_ticks
+                          args: {ticks: 2}
+            - action: set_var
+              args: {key: last_farm_at, value: 0}
+  - action: say
+    args: {message: "農耕完成：共收割 ${vars.mined_count} 處作物，補種 ${vars.planted_count} 處耕地。"}

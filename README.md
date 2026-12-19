@@ -1,6 +1,6 @@
 # Carpet AI Agent
 
-Fabric 26.1 mod connecting Carpet fake players to an external Python agent. The Java mod provides an HTTP/SSE bridge, bot controls, bounded world perception, navigation utilities, and an early YAML skill runner. The current skill runner is a small prototype; it does not yet implement the full gathering, crafting, storage, farming, combat, and survival skill catalogue.
+Fabric 26.1 mod connecting Carpet fake players to an external Python agent. The Java mod provides an HTTP/SSE bridge, bot controls, bounded world perception, navigation utilities, named waypoints, and a deterministic YAML skill runner covering movement, combat, containers, mining/placing, crafting, farming, and fishing.
 
 ## Requirements
 
@@ -32,7 +32,9 @@ Start a Minecraft world/server with the mod, then open a terminal in this reposi
 py agent/agent.py
 ```
 
-The bridge defaults to `http://127.0.0.1:8765`. To use an LLM, configure one provider key through environment variables or `agent/.env` (do not commit secrets): `GEMINI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`. Without a key, the example agent uses simple keyword rules. Set `CARPET_AI_BRIDGE` to change the bridge URL.
+Optional flags: `py agent/agent.py --offline` (force deterministic rule-based YAML skill router without calling an LLM), `py agent/agent.py --list-skills` (print loaded skills and waypoints from a running server), `py agent/agent.py --test-rules`, or `py agent/agent.py --test-llm`.
+
+The bridge defaults to `http://127.0.0.1:8765`. To use an LLM, configure one provider key through environment variables or `agent/.env` (do not commit secrets): `GEMINI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY`. Without a key (or with `--offline`), the agent maps natural-language commands directly to YAML skills (`chop_wood`, `mine_vein`, `fish`, `farm`, `craft`, `follow_player`, `kill_monster`, `collect_drops`, `garrison`, `home`, `go_to_waypoint`, etc.). Set `CARPET_AI_BRIDGE` to change the bridge URL.
 
 ## In-game commands
 
@@ -53,7 +55,10 @@ Commands require gamemaster/OP permission.
 - `/aiagent skill status <bot>` — show active skill call path and elapsed ticks
 - `/aiagent skill debug <bot>` — print an immediate radius-16 perception snapshot and active skill status in chat; works locally without the Python agent or HTTP bridge
 - `/aiagent skill stop <bot>` — abort the active skill
-- `/aiagent skill reload` — reload skills from the active world
+- `/aiagent skill reload` — export missing bundled skills and reload skills from the active world
+- `/aiagent waypoint set <name> [<x> <y> <z>]` — save a named waypoint
+- `/aiagent waypoint list` — list saved waypoints
+- `/aiagent waypoint remove <name>` — remove a saved waypoint
 - `/player <name> spawn` — Carpet-style spawn command routed through this mod's fake-player controller
 
 Player chat can address the configured default bot with `@bot <instruction>`. The default prefix and bot name are configurable with `/carpetai aiAgentChatPrefix` and `/carpetai aiAgentDefaultBot`. A direct `@<bot-name> <instruction>` trigger is recognized for an online fake player. Natural-language chat triggers require the external Python agent for planning, except the immediate stop keyword.
@@ -66,9 +71,9 @@ Skills load from the active world's save directory:
 <world save>/carpetai/skills/*.yaml
 ```
 
-The repository's [`skills/`](skills/README.md) directory contains examples; it is not scanned directly by the running mod. Copy desired YAML files to the active world's folder, then run `/aiagent skill reload`.
+The repository's [`skills/`](skills/README.md) directory is bundled into the mod JAR and automatically exported to `<world save>/carpetai/skills/` on world load (or `/aiagent skill reload`) without overwriting any files you have customized.
 
-`fast_move_to`, `safe_move_to`, `look_at`, `move_to`, `hand`, `eat`, `use`, `attack`, `say`, `wait_ticks`, and `set_var` are behavior primitives. Sensor/predicate actions (`inspect_surroundings`, `find_hostile`, `find_drop`, `find_player`, `find_bed`, `find_safe_block`, `is_night`, `needs_food`, and `idle_timeout`) provide observations and conditions. `collect_drops`, `follow_player`, `kill_monster`, `garrison`, `home`, `find_safe_place`, and `swim` are YAML compositions using `loop`, `sequence`, `fallback`, and `call`; the Java runtime no longer has monolithic handlers for those behaviors. Water entry suspends the running skill and executes the loaded `swim` YAML skill, then resumes the suspended skill after leaving water. Crafting, containers, farming, fishing, building, and mining are still not implemented.
+`fast_move_to`, `safe_move_to`, `look_at`, `move_to`, `hand`, `eat`, `use`, `attack`, `mine_block`, `place_block`, `plant_crop`, `craft`, `fish_once`, `resolve_waypoint`, `set_waypoint`, `say`, `wait_ticks`, and `set_var` are behavior primitives. Sensor/predicate actions (`inspect_surroundings`, `find_hostile`, `find_drop`, `find_player`, `find_bed`, `find_safe_block`, `find_block`, `find_water`, `has_seed`, `counter_reached`, `is_night`, `needs_food`, and `idle_timeout`) provide observations and conditions. `collect_drops`, `follow_player`, `kill_monster`, `garrison`, `home`, `go_to_waypoint`, `find_safe_place`, `swim`, `fish`, `mine_vein`, `chop_wood`, `craft`, and `farm` are YAML compositions using `loop`, `repeat`, `sequence`, `fallback`, and `call`. Water entry suspends the running skill and executes the loaded `swim` YAML skill, then resumes the suspended skill after leaving water.
 
 `kill_monster` ends after 60 seconds with no hostile mob detected. `garrison` polls its location and calls the hunt skill when hostiles appear, then resumes guarding. `home` returns to its configured coordinates and its YAML loop checks for night, finds a nearby bed, and uses it.
 
@@ -93,10 +98,15 @@ Example test after copying `skills/hello_bot.yaml`:
 The HTTP bridge binds to loopback by default. Endpoints:
 
 - `GET /health` — bridge health and SSE client count
-- `GET /bots` — online fake-player state
-- `GET /events` — SSE stream
+- `GET /bots` — online fake-player state, inventory item counts, and active/queued skill state
+- `GET /skills` — loaded YAML skill definitions (descriptions, parameter types/defaults) and saved waypoints
+- `GET /skills/status?bot=<name>[&full=true]` — active skill, call stack, queue, and blackboard values
+- `GET /perception?bot=<name>[&radius=16]` — live bounded surroundings snapshot for a fake player
+- `GET /waypoints` — saved named waypoints
+- `GET /events` — SSE stream (`chat_command`, `bot_spawned`, `bot_removed`, `bot_damaged`, `bot_died`, `skill_finished`, `skill_failed`)
 - `GET /events/recent` — recent event history
-- `POST /action` — execute a JSON bot action (`spawn`, `kill`, `say`, `stop`, `look`, `move`, `action`, `hotbar`, `drop`, `mount`, `dismount`)
+- `POST /skill` — schedule or control a YAML skill (`{"mode": "run|insert|enqueue|stop|skip|reload", "bot": "Bot", "skill": "chop_wood", "priority": 50, "args": {"count": 8}}`)
+- `POST /action` — execute a JSON bot action (`spawn`, `kill`, `say`, `stop`, `look`, `move`, `action`, `hotbar`, `drop`, `mount`, `dismount`, `skill`, `waypoint`)
 
 Do not expose the bridge to untrusted networks; it has no authentication. Change its port with `/carpetai aiAgentPort <port>`.
 

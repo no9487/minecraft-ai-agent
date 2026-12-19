@@ -6,8 +6,13 @@ import carpet.helpers.EntityPlayerActionPack;
 import carpet.helpers.EntityPlayerActionPack.Action;
 import carpet.helpers.EntityPlayerActionPack.ActionType;
 import carpet.patches.EntityPlayerMPFake;
+import com.carpetai.perception.WorldPerception;
+import com.carpetai.skill.SkillManager;
+import com.carpetai.waypoint.WaypointManager;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
@@ -15,11 +20,16 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Thread-safe controller for inspecting and driving Carpet's {@link EntityPlayerMPFake}
@@ -76,8 +86,25 @@ public class FakePlayerController {
         obj.addProperty("isShadow", bot.isAShadow);
 
         ItemStack mainHand = bot.getMainHandItem();
-        obj.addProperty("mainHandItem", mainHand.isEmpty() ? "air" : mainHand.getItem().toString());
+        obj.addProperty("mainHandItem", mainHand.isEmpty() ? "minecraft:air" : WorldPerception.itemId(mainHand));
         obj.addProperty("mainHandCount", mainHand.getCount());
+
+        var inv = bot.getInventory();
+        Map<String, Integer> itemTotals = new TreeMap<>();
+        int emptyMainSlots = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty()) {
+                emptyMainSlots++;
+            } else {
+                itemTotals.merge(WorldPerception.itemId(st), st.getCount(), Integer::sum);
+            }
+        }
+        JsonObject invJson = new JsonObject();
+        itemTotals.forEach(invJson::addProperty);
+        obj.addProperty("emptyMainSlots", emptyMainSlots);
+        obj.add("inventory", invJson);
+        obj.add("skill", SkillManager.get().botSkillStateJson(bot.getName().getString(), false));
         return obj;
     }
 
@@ -101,6 +128,8 @@ public class FakePlayerController {
             case "drop" -> handleDrop(server, req, botName);
             case "mount" -> handleMount(server, req, botName);
             case "dismount" -> handleDismount(server, botName);
+            case "skill" -> executeSkillRequest(server, req);
+            case "waypoint" -> handleWaypoint(server, req, botName);
             default -> error("Unknown command: " + cmd);
         };
     }
@@ -197,12 +226,16 @@ public class FakePlayerController {
     }
 
     private static JsonObject handleStop(MinecraftServer server, String botName) {
+        boolean stoppedSkill = !botName.isBlank() && SkillManager.get().stop(botName);
         EntityPlayerMPFake bot = findFakePlayer(server, botName);
         if (bot == null) {
+            if (stoppedSkill) {
+                return ok("Cleared queued/active skills for offline bot '" + botName + "'");
+            }
             return error("Fake player not found: " + botName);
         }
         actionPack(bot).stopAll();
-        JsonObject res = ok("Stopped all actions for '" + botName + "'");
+        JsonObject res = ok("Stopped all actions and skills for '" + botName + "'");
         res.add("state", toBotStateJson(bot));
         return res;
     }
@@ -337,6 +370,157 @@ public class FakePlayerController {
         }
         actionPack(bot).dismount();
         return ok("Dismounted '" + botName + "'");
+    }
+
+    /** Executes a YAML skill scheduling operation (run, insert, enqueue, stop, skip, reload) on the server thread. */
+    public static JsonObject executeSkillRequest(MinecraftServer server, JsonObject req) {
+        String mode = getString(req, "mode", "run").trim().toLowerCase(Locale.ROOT);
+        if ("reload".equals(mode)) {
+            try {
+                SkillManager.get().load(server.getWorldPath(LevelResource.ROOT).resolve("carpetai").resolve("skills"));
+                JsonObject res = ok("Reloaded " + SkillManager.get().skills().size() + " skills");
+                res.addProperty("count", SkillManager.get().skills().size());
+                return res;
+            } catch (IOException e) {
+                return error("Failed to reload skills: " + e.getMessage());
+            }
+        }
+
+        String botName = getString(req, "bot", "").trim();
+        if (botName.isBlank()) {
+            return error("Missing required field 'bot'");
+        }
+
+        if ("stop".equals(mode) || "cancel".equals(mode)) {
+            boolean had = SkillManager.get().stop(botName);
+            EntityPlayerMPFake bot = findFakePlayer(server, botName);
+            if (bot != null) {
+                actionPack(bot).stopAll();
+            }
+            JsonObject res = ok(had ? "Stopped active/queued skills on '" + botName + "'" : "No active skill on '" + botName + "'");
+            res.add("skillState", SkillManager.get().botSkillStateJson(botName, false));
+            return res;
+        }
+
+        if ("skip".equals(mode)) {
+            boolean skipped = SkillManager.get().skip(botName);
+            if (!skipped) {
+                return error("No active skill to skip on '" + botName + "'");
+            }
+            JsonObject res = ok("Requested skip for current atomic action on '" + botName + "'");
+            res.add("skillState", SkillManager.get().botSkillStateJson(botName, false));
+            return res;
+        }
+
+        EntityPlayerMPFake bot = findFakePlayer(server, botName);
+        if (bot == null) {
+            return error("Fake player not found or offline: " + botName);
+        }
+
+        String skillName = getString(req, "skill", "").trim();
+        if (skillName.isBlank()) {
+            return error("Missing required field 'skill'");
+        }
+        if (SkillManager.get().definition(skillName) == null) {
+            return error("Unknown YAML skill: " + skillName);
+        }
+
+        Map<String, Object> params = extractParamsMap(req);
+        int priority = req.has("priority") && req.get("priority").isJsonPrimitive()
+                ? Math.max(0, Math.min(100, req.get("priority").getAsInt()))
+                : 50;
+
+        boolean accepted = switch (mode) {
+            case "run", "start" -> SkillManager.get().start(server, botName, skillName, params);
+            case "insert" -> SkillManager.get().insert(server, botName, skillName, params, priority);
+            case "enqueue", "queue" -> SkillManager.get().enqueue(server, botName, skillName, params, priority);
+            default -> false;
+        };
+
+        if (!accepted) {
+            return error("Failed to " + mode + " skill '" + skillName + "' on '" + botName + "' (queue may be full or invalid mode)");
+        }
+
+        JsonObject res = ok("Skill '" + skillName + "' (" + mode + ") scheduled for '" + botName + "'");
+        res.addProperty("bot", botName);
+        res.addProperty("skill", skillName);
+        res.addProperty("mode", mode);
+        res.add("skillState", SkillManager.get().botSkillStateJson(botName, false));
+        return res;
+    }
+
+    private static Map<String, Object> extractParamsMap(JsonObject req) {
+        JsonObject raw = null;
+        if (req.has("args") && req.get("args").isJsonObject()) {
+            raw = req.getAsJsonObject("args");
+        } else if (req.has("params") && req.get("params").isJsonObject()) {
+            raw = req.getAsJsonObject("params");
+        }
+        if (raw == null) {
+            return Map.of();
+        }
+        Map<String, Object> map = new HashMap<>();
+        for (Map.Entry<String, JsonElement> entry : raw.entrySet()) {
+            JsonElement el = entry.getValue();
+            if (el == null || el.isJsonNull()) {
+                continue;
+            }
+            if (el.isJsonPrimitive()) {
+                JsonPrimitive prim = el.getAsJsonPrimitive();
+                if (prim.isBoolean()) {
+                    map.put(entry.getKey(), prim.getAsBoolean());
+                } else if (prim.isNumber()) {
+                    double d = prim.getAsDouble();
+                    if (d == Math.rint(d) && d >= Integer.MIN_VALUE && d <= Integer.MAX_VALUE) {
+                        map.put(entry.getKey(), (int) d);
+                    } else {
+                        map.put(entry.getKey(), d);
+                    }
+                } else {
+                    map.put(entry.getKey(), prim.getAsString());
+                }
+            } else {
+                map.put(entry.getKey(), el.toString());
+            }
+        }
+        return map;
+    }
+
+    private static JsonObject handleWaypoint(MinecraftServer server, JsonObject req, String botName) {
+        String mode = getString(req, "mode", "list").trim().toLowerCase(Locale.ROOT);
+        if ("list".equals(mode)) {
+            JsonObject res = ok("Listed waypoints");
+            res.add("waypoints", WaypointManager.listJson());
+            return res;
+        }
+        String name = getString(req, "name", getString(req, "waypoint", "")).trim();
+        if (name.isBlank()) {
+            return error("Missing waypoint 'name'");
+        }
+        if ("remove".equals(mode) || "delete".equals(mode)) {
+            boolean removed = WaypointManager.remove(name);
+            return removed ? ok("Removed waypoint '" + name + "'") : error("Waypoint not found: " + name);
+        }
+        if ("set".equals(mode)) {
+            String anchorName = getString(req, "nearPlayer", botName);
+            ServerPlayer anchor = anchorName.isBlank() ? null : server.getPlayerList().getPlayerByName(anchorName);
+            double x = req.has("x") ? req.get("x").getAsDouble() : (anchor != null ? anchor.getX() : Double.NaN);
+            double y = req.has("y") ? req.get("y").getAsDouble() : (anchor != null ? anchor.getY() : Double.NaN);
+            double z = req.has("z") ? req.get("z").getAsDouble() : (anchor != null ? anchor.getZ() : Double.NaN);
+            if (Double.isNaN(x) || Double.isNaN(y) || Double.isNaN(z)) {
+                return error("waypoint set requires x/y/z or an online bot/nearPlayer");
+            }
+            String dim = getString(req, "dimension",
+                    anchor != null ? anchor.level().dimension().identifier().toString()
+                            : server.overworld().dimension().identifier().toString());
+            float yaw = anchor != null ? anchor.getYRot() : 0.0F;
+            float pitch = anchor != null ? anchor.getXRot() : 0.0F;
+            WaypointManager.set(name, dim, x, y, z, yaw, pitch);
+            JsonObject res = ok("Saved waypoint '" + name + "'");
+            res.add("waypoints", WaypointManager.listJson());
+            return res;
+        }
+        return error("Unknown waypoint mode: " + mode);
     }
 
     public static EntityPlayerActionPack actionPack(EntityPlayerMPFake bot) {

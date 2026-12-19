@@ -1,0 +1,16 @@
+name: place_block
+description: Navigate near a target coordinate and place a block from the bot inventory
+params:
+  x: {type: int, required: true}
+  y: {type: int, required: true}
+  z: {type: int, required: true}
+  item: {type: string, default: "any"}
+steps:
+  - action: move_to
+    args: {x: "${params.x}", y: "${params.y}", z: "${params.z}", tolerance: 3}
+  - action: place_block
+    args:
+      x: "${params.x}"
+      y: "${params.y}"
+      z: "${params.z}"
+      item: "${params.item}"

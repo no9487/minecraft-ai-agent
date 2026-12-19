@@ -1,0 +1,33 @@
+name: fish
+description: Find nearby open water and dry shore, walk to shore, and catch the requested number of fish
+params:
+  count: {type: int, default: 5}
+  radius: {type: int, default: 12}
+  timeout_ticks: {type: int, default: 900}
+steps:
+  - action: reset_block_targets
+  - action: find_water
+    args: {radius: "${params.radius}"}
+  - action: move_to
+    args: {x: "${vars.shore_x}", y: "${vars.shore_y}", z: "${vars.shore_z}", tolerance: 1}
+  - repeat:
+      times: "${params.count}"
+      steps:
+        - action: fish_once
+          args:
+            x: "${vars.water_x}"
+            y: "${vars.water_y}"
+            z: "${vars.water_z}"
+            timeout_ticks: "${params.timeout_ticks}"
+        - fallback:
+            - sequence:
+                - action: find_drop
+                  args: {radius: 4}
+                - action: move_to
+                  args: {x: "${vars.drop_x}", y: "${vars.drop_y}", z: "${vars.drop_z}", tolerance: 1}
+                - action: move_to
+                  args: {x: "${vars.shore_x}", y: "${vars.shore_y}", z: "${vars.shore_z}", tolerance: 1}
+            - action: wait_ticks
+              args: {ticks: 5}
+  - action: say
+    args: {message: "釣魚完成，共釣獲 ${vars.fish_caught_count} 次！"}

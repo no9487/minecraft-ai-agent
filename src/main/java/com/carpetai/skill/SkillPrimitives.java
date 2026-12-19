@@ -3,6 +3,7 @@ package com.carpetai.skill;
 import com.carpetai.bot.FakePlayerController;
 import com.carpetai.nav.SimpleNavigator;
 import com.carpetai.perception.WorldPerception;
+import com.carpetai.waypoint.WaypointManager;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.core.BlockPos;
@@ -31,6 +32,12 @@ import java.util.TreeMap;
 public final class SkillPrimitives {
     private SkillPrimitives() {}
     public static SkillStep.RuntimeNode createRuntime(String name, Map<String,Object> args, SkillContext ctx) {
+        if ("mine_block".equals(name) || "break_block".equals(name)) {
+            return SkillWorldActions.createMiningRuntime(args);
+        }
+        if ("fish_once".equals(name) || "fish".equals(name)) {
+            return SkillWorldActions.createFishingRuntime(args);
+        }
         return new SkillStep.RuntimeNode() {
             private SimpleNavigator.NavSession nav;
             private BlockPos navGoal;
@@ -84,7 +91,7 @@ public final class SkillPrimitives {
                         case "safe_move_to" -> { BlockPos goal=new BlockPos(num(args,"x",bot.blockPosition().getX()),num(args,"y",bot.blockPosition().getY()),num(args,"z",bot.blockPosition().getZ())); if(nav==null) nav=new SimpleNavigator.NavSession(goal,num(args,"tolerance",1),false); var r=nav.tick(bot); if(r==SimpleNavigator.NavSession.Result.RUNNING)return SkillStatus.RUNNING; if(r==SimpleNavigator.NavSession.Result.FAILED){c.setError("安全尋路無法抵達座標 "+goal);return SkillStatus.FAILURE;} }
                         case "fast_move_to" -> { BlockPos goal=new BlockPos(num(args,"x",bot.blockPosition().getX()),num(args,"y",bot.blockPosition().getY()),num(args,"z",bot.blockPosition().getZ())); if(nav==null)nav=new SimpleNavigator.NavSession(goal,num(args,"tolerance",1),true); var r=nav.tick(bot); if(r==SimpleNavigator.NavSession.Result.RUNNING)return SkillStatus.RUNNING;if(r==SimpleNavigator.NavSession.Result.FAILED){c.setError("快速移動無法抵達座標 "+goal);return SkillStatus.FAILURE;} }
                         case "look_at" -> FakePlayerController.actionPack(bot).lookAt(new Vec3(num(args,"x",0)+.5,num(args,"y",0)+.5,num(args,"z",0)+.5));
-                        case "hand" -> {String item=str(args,"item","");var inv=bot.getInventory();int found=-1;for(int slot=0;slot<inv.getContainerSize();slot++)if(!inv.getItem(slot).isEmpty()&&com.carpetai.perception.WorldPerception.itemId(inv.getItem(slot)).equals(item)){found=slot;break;}if(found<0){c.setError("背包找不到物品: "+item);return SkillStatus.FAILURE;}if(found<9)FakePlayerController.actionPack(bot).setSlot(found+1);else{int selected=inv.getSelectedSlot();net.minecraft.world.item.ItemStack swap=inv.getItem(selected);inv.setItem(selected,inv.getItem(found));inv.setItem(found,swap);}}
+                        case "hand" -> {String item=SkillCrafting.normalizeId(str(args,"item",""));var inv=bot.getInventory();int found=-1;for(int slot=0;slot<inv.getContainerSize();slot++)if(!inv.getItem(slot).isEmpty()&&com.carpetai.perception.WorldPerception.itemId(inv.getItem(slot)).equals(item)){found=slot;break;}if(found<0){c.setError("背包找不到物品: "+item);return SkillStatus.FAILURE;}if(found<9)FakePlayerController.actionPack(bot).setSlot(found+1);else{int selected=inv.getSelectedSlot();net.minecraft.world.item.ItemStack swap=inv.getItem(selected);inv.setItem(selected,inv.getItem(found));inv.setItem(found,swap);}}
                         case "eat" -> {var inv=bot.getInventory();int foodSlot=-1;for(int slot=0;slot<inv.getContainerSize();slot++)if(!inv.getItem(slot).isEmpty()&&isFood(com.carpetai.perception.WorldPerception.itemId(inv.getItem(slot)))){foodSlot=slot;break;}if(foodSlot<0){c.setError("背包沒有可辨識的食物");return SkillStatus.FAILURE;}if(foodSlot>=9){int selected=inv.getSelectedSlot();net.minecraft.world.item.ItemStack swap=inv.getItem(selected);inv.setItem(selected,inv.getItem(foodSlot));inv.setItem(foodSlot,swap);foodSlot=selected;}FakePlayerController.actionPack(bot).setSlot(foodSlot+1);if(bot.getFoodData().getFoodLevel()>=20){c.setError("飢餓值已滿");return SkillStatus.FAILURE;}FakePlayerController.actionPack(bot).start(carpet.helpers.EntityPlayerActionPack.ActionType.USE,carpet.helpers.EntityPlayerActionPack.Action.once());}
                         case "attack" -> {String targetName=str(args,"target","");String targetUuid=str(args,"target_uuid","");var target=bot.level().getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class,bot.getBoundingBox().inflate(num(args,"radius",16)),e->e.isAlive()&&e!=bot&&(targetUuid.isBlank()||e.getUUID().toString().equalsIgnoreCase(targetUuid))&&(targetName.isBlank()||e.getName().getString().equalsIgnoreCase(targetName)||com.carpetai.perception.WorldPerception.entityTypeId(e).equals(targetName))).stream().min(java.util.Comparator.comparingDouble(bot::distanceToSqr)).orElse(null);if(target==null){c.setError("找不到指定攻擊目標: "+targetName+" "+targetUuid);return SkillStatus.FAILURE;}FakePlayerController.actionPack(bot).lookAt(target.getEyePosition());FakePlayerController.actionPack(bot).start(carpet.helpers.EntityPlayerActionPack.ActionType.ATTACK,carpet.helpers.EntityPlayerActionPack.Action.once());}
                         case "use" -> {BlockPos pos=new BlockPos(num(args,"x",bot.blockPosition().getX()),num(args,"y",bot.blockPosition().getY()),num(args,"z",bot.blockPosition().getZ()));if(bot.level().getBlockState(pos).isAir()){c.setError("指定座標沒有可互動方塊: "+pos);return SkillStatus.FAILURE;}bot.gameMode.useItemOn(bot,bot.level(),bot.getMainHandItem(),net.minecraft.world.InteractionHand.MAIN_HAND,new net.minecraft.world.phys.BlockHitResult(pos.getCenter(),net.minecraft.core.Direction.UP,pos,false));}
@@ -174,7 +181,7 @@ public final class SkillPrimitives {
                         case "is_night" -> {long time=Math.floorMod(bot.level().getOverworldClockTime(),24000L);if(time<13000||time>=23000){c.setError("現在不是夜晚");return SkillStatus.FAILURE;}}
                         case "find_safe_block" -> {var candidates=findSafeCandidates(bot,num(args,"radius",12));if(candidates.isEmpty()){c.setError("附近找不到安全方塊");return SkillStatus.FAILURE;}BlockPos safe=candidates.getFirst();c.vars().put("safe_x",safe.getX());c.vars().put("safe_y",safe.getY());c.vars().put("safe_z",safe.getZ());}
                         case "needs_food" -> {if(bot.getFoodData().getFoodLevel()>num(args,"food_below",10)&&bot.getHealth()>num(args,"health_below",8)){c.setError("目前不需要補給");return SkillStatus.FAILURE;}}
-                        case "idle_timeout" -> {String timer=str(args,"timer","last_hostile_at");long since=c.vars().get(timer) instanceof Number n?n.longValue():System.currentTimeMillis();if(System.currentTimeMillis()-since<num(args,"seconds",60)*1000L){c.setError("still active");return SkillStatus.FAILURE;}}
+                        case "idle_timeout" -> {String timer=str(args,"timer","last_hostile_at");c.vars().putIfAbsent(timer,System.currentTimeMillis());long since=c.vars().get(timer) instanceof Number n?n.longValue():System.currentTimeMillis();if(System.currentTimeMillis()-since<num(args,"seconds",60)*1000L){c.setError("still active");return SkillStatus.FAILURE;}}
                         case "query_entity_data" -> {
                             String selector=str(args,"target","self");net.minecraft.world.entity.Entity entity;
                             if(selector.equalsIgnoreCase("self")||selector.equalsIgnoreCase("@s"))entity=bot;
@@ -190,6 +197,54 @@ public final class SkillPrimitives {
                             c.vars().put(boardKey+"_name",entity.getName().getString());
                             c.vars().put(boardKey+"_queried_at",System.currentTimeMillis());
                         }
+                        case "reset_block_targets" -> SkillWorldActions.resetBlockTargets(c,args);
+                        case "skip_block_target" -> SkillWorldActions.skipBlockTarget(c,args);
+                        case "find_block" -> { if(SkillWorldActions.findBlock(c,bot,args)==SkillStatus.FAILURE) return SkillStatus.FAILURE; }
+                        case "find_water", "find_fishing_spot" -> { if(SkillWorldActions.findWater(c,bot,args)==SkillStatus.FAILURE) return SkillStatus.FAILURE; }
+                        case "place_block" -> { if(SkillWorldActions.placeBlock(c,bot,args)==SkillStatus.FAILURE) return SkillStatus.FAILURE; }
+                        case "plant_crop", "replant" -> { if(SkillWorldActions.plantCrop(c,bot,args)==SkillStatus.FAILURE) return SkillStatus.FAILURE; }
+                        case "has_seed" -> { if(SkillWorldActions.hasSeed(c,bot,args)==SkillStatus.FAILURE) return SkillStatus.FAILURE; }
+                        case "craft" -> { if(SkillCrafting.craft(c,bot,args)==SkillStatus.FAILURE) return SkillStatus.FAILURE; }
+                        case "resolve_waypoint", "get_waypoint" -> {
+                            String wpName=str(args,"waypoint",str(args,"name","")).trim();
+                            if(wpName.isEmpty()){c.setError("未指定地標名稱");return SkillStatus.FAILURE;}
+                            WaypointManager.Waypoint wp=WaypointManager.get(wpName);
+                            if(wp==null){c.setError("找不到地標: "+wpName);return SkillStatus.FAILURE;}
+                            String botDim=bot.level().dimension().identifier().toString();
+                            if(!wp.dimension().equals(botDim)){c.setError("地標 "+wpName+" 位於不同維度 ("+wp.dimension()+")");return SkillStatus.FAILURE;}
+                            String prefix=str(args,"prefix","wp").trim();
+                            if(prefix.isEmpty())prefix="wp";
+                            c.vars().put(prefix+"_x",(int)Math.floor(wp.x()));
+                            c.vars().put(prefix+"_y",(int)Math.floor(wp.y()));
+                            c.vars().put(prefix+"_z",(int)Math.floor(wp.z()));
+                            c.vars().put(prefix+"_name",wp.name());
+                            c.vars().put(prefix+"_dimension",wp.dimension());
+                        }
+                        case "set_waypoint" -> {
+                            String wpName=str(args,"waypoint",str(args,"name","")).trim();
+                            if(wpName.isEmpty()){c.setError("set_waypoint 需要指定地標名稱");return SkillStatus.FAILURE;}
+                            double wx=args.containsKey("x")?num(args,"x",bot.blockPosition().getX())+0.5:bot.getX();
+                            double wy=args.containsKey("y")?num(args,"y",bot.blockPosition().getY()):bot.getY();
+                            double wz=args.containsKey("z")?num(args,"z",bot.blockPosition().getZ())+0.5:bot.getZ();
+                            String dim=bot.level().dimension().identifier().toString();
+                            WaypointManager.set(wpName,dim,wx,wy,wz,bot.getYRot(),bot.getXRot());
+                            c.chatReply("已設定地標 "+wpName+" -> ("+(int)Math.floor(wx)+", "+(int)Math.floor(wy)+", "+(int)Math.floor(wz)+")");
+                        }
+                        case "counter_reached" -> {
+                            String key=str(args,"key","mined_count");
+                            int current=c.vars().get(key) instanceof Number n?n.intValue():0;
+                            int target=num(args,"target",1);
+                            boolean reached=target>0&&current>=target;
+                            if(!reached){
+                                String idleTimer=str(args,"idle_timer","");
+                                int idleSeconds=num(args,"idle_seconds",0);
+                                if(!idleTimer.isBlank()&&idleSeconds>0){
+                                    long since=c.vars().get(idleTimer) instanceof Number n?n.longValue():System.currentTimeMillis();
+                                    if(System.currentTimeMillis()-since>=idleSeconds*1000L)reached=true;
+                                }
+                            }
+                            if(!reached){c.setError("counter not reached");return SkillStatus.FAILURE;}
+                        }
                         default -> { c.setError("未知原子技能: "+name); return SkillStatus.FAILURE; }
                     }
                     done=true; return SkillStatus.SUCCESS;
@@ -198,7 +253,14 @@ public final class SkillPrimitives {
             public void abort(SkillContext c){if(garrisonHunt!=null)garrisonHunt.abort(c);if(garrisonCallPushed){c.popCall();garrisonCallPushed=false;}var b=c.bot();if(b!=null)FakePlayerController.actionPack(b).stopAll();}
         };
     }
-    private static int num(Map<String,Object> m,String k,int d){Object v=m.get(k);return v instanceof Number n?n.intValue():d;}
+    private static int num(Map<String,Object> m,String k,int d){
+        Object v=m.get(k);
+        if(v instanceof Number n)return n.intValue();
+        if(v!=null){
+            try{return (int)Math.floor(Double.parseDouble(String.valueOf(v).trim()));}catch(NumberFormatException ignored){}
+        }
+        return d;
+    }
     private static String str(Map<String,Object> m,String k,String d){return String.valueOf(m.getOrDefault(k,d));}
     private static AbstractContainerMenu createContainerMenu(carpet.patches.EntityPlayerMPFake bot,net.minecraft.world.level.block.state.BlockState state,BlockEntity blockEntity){
         if(state.is(Blocks.ENDER_CHEST)&&blockEntity instanceof EnderChestBlockEntity enderChest){

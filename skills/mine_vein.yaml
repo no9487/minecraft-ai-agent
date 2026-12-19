@@ -1,0 +1,39 @@
+name: mine_vein
+description: Search and mine matching blocks (log, ore, or block IDs) up to count, then collect drops
+params:
+  block: {type: string, default: "ore"}
+  count: {type: int, default: 8}
+  radius: {type: int, default: 16}
+  require_tool: {type: boolean, default: true}
+steps:
+  - action: reset_block_targets
+  - loop:
+      until: counter_reached
+      args: {key: mined_count, target: "${params.count}", idle_timer: last_block_at, idle_seconds: 60}
+      steps:
+        - fallback:
+            - sequence:
+                - action: find_block
+                  args: {block: "${params.block}", radius: "${params.radius}", prefix: block}
+                - fallback:
+                    - sequence:
+                        - action: move_to
+                          args: {x: "${vars.block_x}", y: "${vars.block_y}", z: "${vars.block_z}", tolerance: 4}
+                        - action: mine_block
+                          args:
+                            x: "${vars.block_x}"
+                            y: "${vars.block_y}"
+                            z: "${vars.block_z}"
+                            auto_tool: true
+                            require_tool: "${params.require_tool}"
+                    - sequence:
+                        - action: skip_block_target
+                          args: {prefix: block}
+                        - action: wait_ticks
+                          args: {ticks: 2}
+            - action: set_var
+              args: {key: last_block_at, value: 0}
+  - call: collect_drops
+    params: {radius: "${params.radius}"}
+  - action: say
+    args: {message: "採集完成 (${params.block})，共挖掘 ${vars.mined_count} 個方塊。"}
