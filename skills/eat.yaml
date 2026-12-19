@@ -1,0 +1,5 @@
+name: eat
+description: Eat an edible item from inventory to restore hunger
+steps:
+  - action: eat
+

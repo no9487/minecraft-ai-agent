@@ -1,0 +1,26 @@
+name: home
+description: "Composite home loop: return to the home point; at night find and use a bed"
+params:
+  x: {type: int, default: 0}
+  y: {type: int, default: 64}
+  z: {type: int, default: 0}
+  radius: {type: int, default: 16}
+steps:
+  - loop:
+      steps:
+        - fallback:
+            - sequence:
+                - action: is_night
+                - action: find_bed
+                  args: {radius: "${params.radius}"}
+                - action: move_to
+                  args: {x: "${vars.bed_x}", y: "${vars.bed_y}", z: "${vars.bed_z}"}
+                - action: use
+                  args: {x: "${vars.bed_x}", y: "${vars.bed_y}", z: "${vars.bed_z}"}
+                - action: wait_ticks
+                  args: {ticks: 200}
+            - sequence:
+                - action: move_to
+                  args: {x: "${params.x}", y: "${params.y}", z: "${params.z}"}
+                - action: wait_ticks
+                  args: {ticks: 20}

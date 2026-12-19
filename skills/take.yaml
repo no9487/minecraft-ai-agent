@@ -1,0 +1,19 @@
+name: take
+description: Move a selected item and quantity from a container into a bot inventory slot
+params:
+  x: {type: int, required: true}
+  y: {type: int, required: true}
+  z: {type: int, required: true}
+  item: {type: string, required: true}
+  count: {type: int, default: 1}
+  slot: {type: int, default: -1}
+steps:
+  - action: inventory
+    args:
+      x: "${params.x}"
+      y: "${params.y}"
+      z: "${params.z}"
+      direction: withdraw
+      item: "${params.item}"
+      count: "${params.count}"
+      slot: "${params.slot}"

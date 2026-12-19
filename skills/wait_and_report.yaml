@@ -1,0 +1,4 @@
+name: wait_and_report
+description: Report the running skill, target, and waiting queue, then return to the suspended skill
+steps:
+  - action: queue_report

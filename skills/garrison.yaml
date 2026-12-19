@@ -1,0 +1,20 @@
+name: garrison
+description: Move to a post, poll for hostiles, insert the hunt skill, then return to guarding
+params:
+  x: {type: int, default: 0}
+  y: {type: int, default: 64}
+  z: {type: int, default: 0}
+  radius: {type: int, default: 16}
+steps:
+  - action: move_to
+    args: {x: "${params.x}", y: "${params.y}", z: "${params.z}"}
+  - loop:
+      steps:
+        - fallback:
+            - sequence:
+                - action: find_hostile
+                  args: {radius: "${params.radius}"}
+                - call: kill_monster
+                  params: {radius: "${params.radius}"}
+            - action: wait_ticks
+              args: {ticks: 20}

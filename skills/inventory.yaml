@@ -1,0 +1,22 @@
+name: inventory
+description: Transfer matching items between the bot inventory and a nearby container
+params:
+  x: {type: int}
+  y: {type: int}
+  z: {type: int}
+  direction: {type: string, default: deposit}
+  item: {type: string, default: all}
+  count: {type: int, default: -1}
+  slot: {type: int, default: -1}
+  key: {type: string, default: inventory_transfer}
+steps:
+  - action: inventory
+    args:
+      x: "${params.x}"
+      y: "${params.y}"
+      z: "${params.z}"
+      direction: "${params.direction}"
+      item: "${params.item}"
+      count: "${params.count}"
+      slot: "${params.slot}"
+      key: "${params.key}"

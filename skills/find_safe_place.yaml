@@ -1,0 +1,9 @@
+name: find_safe_place
+description: Find the nearest safe candidate, then navigate there
+params:
+  radius: {type: int, default: 12}
+steps:
+  - action: find_safe_block
+    args: {radius: "${params.radius}"}
+  - action: fast_move_to
+    args: {x: "${vars.safe_x}", y: "${vars.safe_y}", z: "${vars.safe_z}"}

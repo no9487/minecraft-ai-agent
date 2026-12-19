@@ -1,0 +1,7 @@
+name: stop_and_report
+description: Stop the fake player's current movement and report
+steps:
+  - action: stop
+  - action: say
+    args:
+      message: "I stopped moving."

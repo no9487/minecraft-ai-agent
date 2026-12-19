@@ -1,0 +1,32 @@
+name: kill_monster
+description: "Hunt nearby hostiles, skip targets the navigator cannot reach, and eat when hurt or hungry"
+params:
+  radius: {type: int, default: 16}
+  low_health: {type: int, default: 8}
+  low_food: {type: int, default: 10}
+steps:
+  - action: reset_hunt_targets
+  - loop:
+      until: idle_timeout
+      args: {timer: last_hostile_at, seconds: 60}
+      steps:
+        - fallback:
+            - sequence:
+                - action: needs_food
+                  args: {food_below: "${params.low_food}", health_below: "${params.low_health}"}
+                - action: eat
+            - sequence:
+                - action: find_hostile
+                  args: {radius: "${params.radius}"}
+                - fallback:
+                    - sequence:
+                        - action: fast_move_to
+                          args: {x: "${vars.hunt_x}", y: "${vars.hunt_y}", z: "${vars.hunt_z}", tolerance: 2}
+                        - action: attack
+                          args: {target: "${vars.hunt_target_type}", target_uuid: "${vars.hunt_target_uuid}", radius: "${params.radius}"}
+                    - sequence:
+                        - action: skip_hunt_target
+                        - action: wait_ticks
+                          args: {ticks: 20}
+            - action: wait_ticks
+              args: {ticks: 20}

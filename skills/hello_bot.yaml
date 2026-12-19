@@ -1,0 +1,17 @@
+name: hello_bot
+description: Send a test message and look at the nearest real player
+steps:
+  - action: say
+    args:
+      message: "hello_bot skill is running"
+  - action: wait_ticks
+    args:
+      ticks: 20
+  - action: find_player
+    args:
+      player: ""
+  - action: look_at
+    args:
+      x: "${vars.target_x}"
+      y: "${vars.target_y}"
+      z: "${vars.target_z}"

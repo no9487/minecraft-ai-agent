@@ -1,0 +1,9 @@
+name: swim
+description: Repeatedly perform a basic forward swim stroke while in water; scheduler resumes the interrupted skill after leaving water
+steps:
+  - loop:
+      steps:
+        - action: is_in_water
+        - action: swim_stroke
+        - action: wait_ticks
+          args: {ticks: 1}

@@ -1,0 +1,16 @@
+name: go_to_point
+description: Navigate to the configured block coordinates
+params:
+  x: {type: int, default: 0}
+  y: {type: int, default: 64}
+  z: {type: int, default: 0}
+steps:
+  - action: move_to
+    args:
+      x: "${params.x}"
+      y: "${params.y}"
+      z: "${params.z}"
+      tolerance: 1
+  - action: say
+    args:
+      message: "I arrived at the target."

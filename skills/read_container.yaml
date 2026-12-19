@@ -1,0 +1,14 @@
+name: read_container
+description: Read the contents and processing state of a nearby container into the bot blackboard
+params:
+  x: {type: int}
+  y: {type: int}
+  z: {type: int}
+  key: {type: string, default: container_data}
+steps:
+  - action: read_container
+    args:
+      x: "${params.x}"
+      y: "${params.y}"
+      z: "${params.z}"
+      key: "${params.key}"

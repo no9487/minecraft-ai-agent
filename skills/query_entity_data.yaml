@@ -1,0 +1,12 @@
+name: query_entity_data
+description: Query an entity's server-side save data and save its SNBT text to the bot blackboard
+params:
+  target: {type: string, default: "self"}
+  key: {type: string, default: "entity_data"}
+  radius: {type: int, default: 16}
+steps:
+  - action: query_entity_data
+    args:
+      target: "${params.target}"
+      key: "${params.key}"
+      radius: "${params.radius}"

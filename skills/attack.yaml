@@ -1,0 +1,8 @@
+name: attack
+description: Attack the nearest matching living entity
+params:
+  target: {type: string, default: ""}
+steps:
+  - action: attack
+    args: {target: "${params.target}", radius: 16}
+

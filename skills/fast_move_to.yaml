@@ -1,0 +1,11 @@
+name: fast_move_to
+description: Sprint and jump along the safe path to a coordinate
+auto: none
+params:
+  x: {type: int, default: 0}
+  y: {type: int, default: 64}
+  z: {type: int, default: 0}
+steps:
+  - action: fast_move_to
+    args: {x: "${params.x}", y: "${params.y}", z: "${params.z}", tolerance: 1}
+

@@ -1,0 +1,10 @@
+name: use
+description: Use the held item on a block coordinate
+params:
+  x: {type: int, default: 0}
+  y: {type: int, default: 64}
+  z: {type: int, default: 0}
+steps:
+  - action: use
+    args: {x: "${params.x}", y: "${params.y}", z: "${params.z}"}
+

@@ -1,0 +1,13 @@
+name: follow_player
+description: Repeatedly read a player's position and navigate toward it
+params:
+  player: {type: string, default: "Player"}
+steps:
+  - loop:
+      steps:
+        - action: find_player
+          args: {player: "${params.player}"}
+        - action: fast_move_to
+          args: {x: "${vars.target_x}", y: "${vars.target_y}", z: "${vars.target_z}", tolerance: 4}
+        - action: wait_ticks
+          args: {ticks: 10}

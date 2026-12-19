@@ -1,0 +1,6 @@
+name: inspect_surroundings
+description: Read and report a compact immediate environment and survival snapshot
+steps:
+  - action: inspect_surroundings
+    args:
+      radius: 16

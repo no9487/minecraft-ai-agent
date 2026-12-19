@@ -38,3 +38,13 @@ hs_err_*.log
 replay_*.log
 *.hprof
 *.jfr
+
+# local secrets and Python cache
+.env
+**/.env
+__pycache__/
+*.py[cod]
+
+# local Minecraft crash reports
+错误报告-*/
+错误报告-*.zip

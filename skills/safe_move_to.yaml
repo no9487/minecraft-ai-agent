@@ -1,0 +1,16 @@
+name: safe_move_to
+description: Navigate using the pathfinder that avoids known hazards, then report arrival
+params:
+  x: {type: int, default: 0}
+  y: {type: int, default: 64}
+  z: {type: int, default: 0}
+steps:
+  - action: safe_move_to
+    args:
+      x: "${params.x}"
+      y: "${params.y}"
+      z: "${params.z}"
+      tolerance: 1
+  - action: say
+    args:
+      message: "已抵達目標位置"

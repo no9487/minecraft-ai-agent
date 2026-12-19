@@ -1,0 +1,8 @@
+name: hand
+description: Select a specified item from inventory
+params:
+  item: {type: string, default: "minecraft:bread"}
+steps:
+  - action: hand
+    args: {item: "${params.item}"}
+

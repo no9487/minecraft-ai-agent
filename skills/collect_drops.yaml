@@ -1,0 +1,19 @@
+name: collect_drops
+description: Composite pickup loop; ends after 10 seconds without finding drops
+params:
+  radius: {type: int, default: 16}
+steps:
+  - loop:
+      until: idle_timeout
+      args: {timer: last_drop_at, seconds: 10}
+      steps:
+        - fallback:
+            - sequence:
+                - action: find_drop
+                  args: {radius: "${params.radius}"}
+                - action: move_to
+                  args: {x: "${vars.drop_x}", y: "${vars.drop_y}", z: "${vars.drop_z}", tolerance: 1}
+                - action: wait_ticks
+                  args: {ticks: 10}
+            - action: wait_ticks
+              args: {ticks: 20}
