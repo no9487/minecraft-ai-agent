@@ -11,7 +11,9 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.ScaffoldingBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -74,7 +76,7 @@ public final class SimpleNavigator {
                 if (closed.contains(next)) {
                     continue;
                 }
-                double tentativeG = current.g + transitionCost(current.pos, next);
+                double tentativeG = current.g + transitionCost(level, current.pos, next);
                 if (tentativeG < gScore.getOrDefault(next, Double.POSITIVE_INFINITY)) {
                     cameFrom.put(next, current.pos);
                     gScore.put(next, tentativeG);
@@ -92,6 +94,11 @@ public final class SimpleNavigator {
 
     private static List<BlockPos> neighbors(ServerLevel level, BlockPos pos) {
         List<BlockPos> out = new ArrayList<>(48);
+        if (isClimbable(level, pos) || isScaffolding(level, pos)) {
+            for (BlockPos vertical : new BlockPos[]{pos.above(), pos.below()}) {
+                if ((isClimbable(level, vertical) || isScaffolding(level, vertical)) && isPassable(level, vertical.above())) out.add(vertical);
+            }
+        }
         for (int[] dir : CARDINALS) {
             int nx = pos.getX() + dir[0];
             int nz = pos.getZ() + dir[1];
@@ -162,15 +169,45 @@ public final class SimpleNavigator {
     }
 
     private static boolean isWater(ServerLevel level,BlockPos pos){return level.hasChunkAt(pos)&&level.getBlockState(pos).is(Blocks.WATER);}
-    private static double transitionCost(BlockPos from,BlockPos to){
+    private static boolean isClimbable(ServerLevel level, BlockPos pos) {
+        if (!level.hasChunkAt(pos)) return false;
+        BlockState state = level.getBlockState(pos);
+        return state.is(Blocks.LADDER) || state.is(Blocks.WEEPING_VINES) || state.is(Blocks.WEEPING_VINES_PLANT)
+                || state.is(Blocks.TWISTING_VINES) || state.is(Blocks.TWISTING_VINES_PLANT);
+    }
+    private static boolean isScaffolding(ServerLevel level, BlockPos pos) {
+        return level.hasChunkAt(pos) && level.getBlockState(pos).getBlock() instanceof ScaffoldingBlock;
+    }
+    private static double transitionCost(ServerLevel level, BlockPos from, BlockPos to){
         int dx=Math.abs(from.getX()-to.getX()),dy=Math.abs(from.getY()-to.getY()),dz=Math.abs(from.getZ()-to.getZ());
-        if(dx==1&&dz==1&&dy==1)return 1.6;
-        return Math.sqrt(from.distSqr(to));
+        double cost = dx==1&&dz==1&&dy==1 ? 1.6 : Math.sqrt(from.distSqr(to));
+        boolean waterEdge = isWater(level, from) || isWater(level, to);
+        if (waterEdge) cost *= 1.5;
+        boolean jumpEdge = Math.abs(from.getY() - to.getY()) > 0
+                || Math.sqrt(Math.pow(from.getX() - to.getX(), 2) + Math.pow(from.getZ() - to.getZ(), 2)) > 1.5;
+        if (jumpEdge && !waterEdge) cost *= 1.2;
+        if (isPartialBlock(level, from) || isPartialBlock(level, to)) cost *= 1.1;
+        return cost;
+    }
+
+    private static boolean isPartialBlock(ServerLevel level, BlockPos pos) {
+        if (!level.hasChunkAt(pos)) return false;
+        VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
+        return !shape.isEmpty() && (shape.max(Direction.Axis.Y) - shape.min(Direction.Axis.Y) < 1.0
+                || shape.max(Direction.Axis.X) - shape.min(Direction.Axis.X) < 1.0
+                || shape.max(Direction.Axis.Z) - shape.min(Direction.Axis.Z) < 1.0);
     }
 
     public static boolean isStandable(ServerLevel level, BlockPos pos) {
         if (!level.hasChunkAt(pos)) {
             return false;
+        }
+        if (isClimbable(level, pos) || isScaffolding(level, pos)) {
+            return isPassable(level, pos.above()) && !isHazard(level.getBlockState(pos));
+        }
+        // Treat the water surface as a walkable block when the cell above is clear.
+        if (isWater(level, pos) && !isWater(level, pos.above()) && isPassable(level, pos.above())) {
+            return isPassable(level, pos) && !isHazard(level.getBlockState(pos));
         }
         BlockPos below = pos.below();
         BlockState ground = level.getBlockState(below);
@@ -194,6 +231,8 @@ public final class SimpleNavigator {
         if (state.getBlock() instanceof DoorBlock || state.getBlock() instanceof FenceGateBlock) {
             return true;
         }
+        if (state.getBlock() instanceof ScaffoldingBlock || state.is(Blocks.LADDER) || state.is(Blocks.WEEPING_VINES)
+                || state.is(Blocks.WEEPING_VINES_PLANT) || state.is(Blocks.TWISTING_VINES) || state.is(Blocks.TWISTING_VINES_PLANT)) return true;
         return !state.blocksMotion() || state.is(BlockTags.REPLACEABLE);
     }
 
@@ -233,6 +272,7 @@ public final class SimpleNavigator {
         private int repaths;
         private boolean wasSprinting;
         private int walkTransitionPauseTicks;
+        private boolean wasInWater;
 
         public NavSession(BlockPos goal, int toleranceBlocks, boolean sprint) {
             this.goal = goal;
@@ -244,6 +284,12 @@ public final class SimpleNavigator {
 
         public Result tick(EntityPlayerMPFake bot) {
             ServerLevel level = bot.level();
+            boolean inWater = bot.isInWater();
+            if (wasInWater && !inWater) {
+                path = null;
+                pathIndex = 0;
+            }
+            wasInWater = inWater;
             if (bot.blockPosition().distSqr(goal) <= (double) toleranceBlocks * toleranceBlocks) {
                 FakePlayerController.actionPack(bot).stopMovement();
                 return Result.ARRIVED;
@@ -291,8 +337,11 @@ public final class SimpleNavigator {
             ap.setForward(1.0F);
             int dx=targetWp.getX()-bot.blockPosition().getX(),dy=targetWp.getY()-bot.blockPosition().getY(),dz=targetWp.getZ()-bot.blockPosition().getZ();
             double horizontalWaypointDistance=Math.sqrt(dx*dx+dz*dz);
-            boolean jumpLink=horizontalWaypointDistance>1.5;
-            boolean runJump=(dy>0)||(dy==0&&horizontalWaypointDistance>=2.7);
+            boolean jumpLink = (dy == 0 && horizontalWaypointDistance >= 1.5)
+                    || (dy == 1 && horizontalWaypointDistance >= 0.5)
+                    || (dy == -1 && horizontalWaypointDistance >= 1.5);
+            boolean runJump = (dy == 0 && horizontalWaypointDistance >= 2.5)
+                    || (dy == 1 && horizontalWaypointDistance >= 1.5);
             boolean shouldSprint=(sprint||runJump)&&bot.getFoodData().getFoodLevel()>6;
             if(wasSprinting&&!shouldSprint&&walkTransitionPauseTicks==0){
                 wasSprinting=false;walkTransitionPauseTicks=3;ap.stopMovement();return Result.RUNNING;
@@ -301,10 +350,22 @@ public final class SimpleNavigator {
             wasSprinting=shouldSprint;
             ap.setSprinting(shouldSprint);
 
-            if (bot.isInWater()) {
+            boolean onWaterSurface = isWater(level, bot.blockPosition())
+                    && !isWater(level, bot.blockPosition().above());
+            boolean currentScaffold = isScaffolding(level, bot.blockPosition());
+            boolean targetScaffold = isScaffolding(level, targetWp);
+            boolean narrowOrSlipperyLanding = isNarrowOrSlipperyLanding(level, targetWp);
+            ap.setSneaking(narrowOrSlipperyLanding);
+            if (currentScaffold && targetScaffold && dy < 0) {
+                ap.stopMovement();
+                ap.setSneaking(true);
+            } else if (bot.isInWater() || onWaterSurface) {
                 ap.start(EntityPlayerActionPack.ActionType.JUMP, EntityPlayerActionPack.Action.continuous());
             } else if (jumpLink || dy>0) {
+                ap.setSneaking(false);
                 if(bot.onGround())ap.start(EntityPlayerActionPack.ActionType.JUMP, EntityPlayerActionPack.Action.once());
+            } else {
+                ap.setSneaking(false);
             }
 
             BlockPos currentBlock=bot.blockPosition();
@@ -325,6 +386,14 @@ public final class SimpleNavigator {
                 stuckOrigin=currentBlock;
             }
             return Result.RUNNING;
+        }
+
+        private static boolean isNarrowOrSlipperyLanding(ServerLevel level, BlockPos pos) {
+            if (!level.hasChunkAt(pos)) return false;
+            BlockState ground = level.getBlockState(pos.below());
+            return ground.is(Blocks.ICE) || ground.is(Blocks.PACKED_ICE) || ground.is(Blocks.BLUE_ICE)
+                    || ground.is(Blocks.FROSTED_ICE) || ground.getCollisionShape(level, pos.below()).max(Direction.Axis.X) < 1.0
+                    || ground.getCollisionShape(level, pos.below()).max(Direction.Axis.Z) < 1.0;
         }
 
         private static void openDoorIfBlocking(EntityPlayerMPFake bot, ServerLevel level, BlockPos wp) {
