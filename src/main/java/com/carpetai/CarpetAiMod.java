@@ -171,6 +171,9 @@ public class CarpetAiMod implements ModInitializer, CarpetExtension {
 
     private static void registerEntityEvents() {
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
+            if (entity instanceof EntityPlayerMPFake fake) {
+                SkillManager.get().refreshFastPerception(fake);
+            }
             if (entity instanceof EntityPlayerMPFake fake && bridgeServer != null) {
                 JsonObject payload = FakePlayerController.toBotStateJson(fake);
                 payload.addProperty("damage", damageTaken);

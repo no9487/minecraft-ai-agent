@@ -53,6 +53,43 @@ public final class WorldPerception {
 
     private WorldPerception() {}
 
+    /** Lightweight always-on snapshot: nearby entities and immediate survival state only. */
+    public static JsonObject perceiveFast(EntityPlayerMPFake bot) {
+        var box = bot.getBoundingBox().inflate(3.0, 0.0, 3.0).expandTowards(0.0, 4.0, 0.0);
+        JsonArray entities = new JsonArray();
+        int hostileCount = 0;
+        for (Entity entity : bot.level().getEntities(bot, box, e -> e.isAlive())) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("name", entity.getName().getString());
+            entry.addProperty("type", entityTypeId(entity));
+            entry.addProperty("x", round2(entity.getX()));
+            entry.addProperty("y", round2(entity.getY()));
+            entry.addProperty("z", round2(entity.getZ()));
+            entry.addProperty("distance", round2(Math.sqrt(bot.distanceToSqr(entity))));
+            if (entity instanceof LivingEntity living) {
+                entry.addProperty("health", round2(living.getHealth()));
+                boolean hostile = living.getType().getCategory() == MobCategory.MONSTER;
+                entry.addProperty("hostile", hostile);
+                if (hostile) hostileCount++;
+            }
+            entities.add(entry);
+        }
+        JsonObject result = new JsonObject();
+        result.addProperty("tick", bot.level().getServer().getTickCount());
+        result.add("entities", entities);
+        JsonObject self = new JsonObject();
+        self.addProperty("health", round2(bot.getHealth()));
+        self.addProperty("food", bot.getFoodData().getFoodLevel());
+        self.addProperty("onFire", bot.isOnFire());
+        self.addProperty("airSupply", bot.getAirSupply());
+        result.add("self", self);
+        JsonObject alerts = new JsonObject();
+        alerts.addProperty("hostilesNearby", hostileCount);
+        alerts.add("onFire", self.get("onFire"));
+        result.add("alerts", alerts);
+        return result;
+    }
+
     public static JsonObject perceive(EntityPlayerMPFake bot, int requestedRadius) {
         int radius = Math.max(1, Math.min(MAX_RADIUS, requestedRadius));
         ServerLevel level = bot.level();

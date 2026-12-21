@@ -29,6 +29,8 @@ public final class SkillManager {
   private final Map<String, Map<String, Object>> blackboards = new HashMap<>();
   private long serverTicks;
   private static final int PERSISTENT_REFRESH_TICKS = 12_000;
+  private static final int FAST_PERCEPTION_INTERVAL_TICKS = 20;
+  private final Map<String, Long> lastFastPerception = new HashMap<>();
   private final Map<String, Long> lastSafetyInsert = new HashMap<>();
 
   private SkillManager() {}
@@ -194,6 +196,9 @@ public final class SkillManager {
 
   public void tick(MinecraftServer server) {
     serverTicks++;
+    if (serverTicks % FAST_PERCEPTION_INTERVAL_TICKS == 0) {
+      for (var bot : FakePlayerController.getFakePlayers(server)) refreshFastPerception(bot);
+    }
     if (serverTicks % 600 == 0)
       for (var bot : FakePlayerController.getFakePlayers(server)) {
         Map<String, Object> board = blackboard(bot.getName().getString());
@@ -293,6 +298,12 @@ public final class SkillManager {
         }
       }
     }
+  }
+
+  /** Refresh the always-on lightweight perception snapshot immediately, such as after damage. */
+  public void refreshFastPerception(carpet.patches.EntityPlayerMPFake bot) {
+    blackboard(bot.getName().getString()).put("fast_perception", WorldPerception.perceiveFast(bot));
+    lastFastPerception.put(bot.getName().getString(), serverTicks);
   }
 
   private static boolean isPersistent(String skill) {
