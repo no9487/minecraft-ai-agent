@@ -36,6 +36,7 @@ public final class SkillPrimitives {
             private BlockPos navGoal;
             private boolean done;
             private int waitUntil = -1;
+            private int eatStartFood = -1;
             private int collectStartTick = -1;
             private int huntLastAttack = -100;
             private int huntFoodLevel = -1;
@@ -84,10 +85,90 @@ public final class SkillPrimitives {
                         case "safe_move_to" -> { BlockPos goal=new BlockPos(num(args,"x",bot.blockPosition().getX()),num(args,"y",bot.blockPosition().getY()),num(args,"z",bot.blockPosition().getZ())); if(nav==null) nav=new SimpleNavigator.NavSession(goal,num(args,"tolerance",1),false); var r=nav.tick(bot); if(r==SimpleNavigator.NavSession.Result.RUNNING)return SkillStatus.RUNNING; if(r==SimpleNavigator.NavSession.Result.FAILED){c.setError("安全尋路無法抵達座標 "+goal);return SkillStatus.FAILURE;} }
                         case "fast_move_to" -> { BlockPos goal=new BlockPos(num(args,"x",bot.blockPosition().getX()),num(args,"y",bot.blockPosition().getY()),num(args,"z",bot.blockPosition().getZ())); if(nav==null)nav=new SimpleNavigator.NavSession(goal,num(args,"tolerance",1),true); var r=nav.tick(bot); if(r==SimpleNavigator.NavSession.Result.RUNNING)return SkillStatus.RUNNING;if(r==SimpleNavigator.NavSession.Result.FAILED){c.setError("快速移動無法抵達座標 "+goal);return SkillStatus.FAILURE;} }
                         case "look_at" -> FakePlayerController.actionPack(bot).lookAt(new Vec3(num(args,"x",0)+.5,num(args,"y",0)+.5,num(args,"z",0)+.5));
-                        case "hand" -> {String item=str(args,"item","");var inv=bot.getInventory();int found=-1;for(int slot=0;slot<inv.getContainerSize();slot++)if(!inv.getItem(slot).isEmpty()&&com.carpetai.perception.WorldPerception.itemId(inv.getItem(slot)).equals(item)){found=slot;break;}if(found<0){c.setError("背包找不到物品: "+item);return SkillStatus.FAILURE;}if(found<9)FakePlayerController.actionPack(bot).setSlot(found+1);else{int selected=inv.getSelectedSlot();net.minecraft.world.item.ItemStack swap=inv.getItem(selected);inv.setItem(selected,inv.getItem(found));inv.setItem(found,swap);}}
-                        case "eat" -> {var inv=bot.getInventory();int foodSlot=-1;for(int slot=0;slot<inv.getContainerSize();slot++)if(!inv.getItem(slot).isEmpty()&&isFood(com.carpetai.perception.WorldPerception.itemId(inv.getItem(slot)))){foodSlot=slot;break;}if(foodSlot<0){c.setError("背包沒有可辨識的食物");return SkillStatus.FAILURE;}if(foodSlot>=9){int selected=inv.getSelectedSlot();net.minecraft.world.item.ItemStack swap=inv.getItem(selected);inv.setItem(selected,inv.getItem(foodSlot));inv.setItem(foodSlot,swap);foodSlot=selected;}FakePlayerController.actionPack(bot).setSlot(foodSlot+1);if(bot.getFoodData().getFoodLevel()>=20){c.setError("飢餓值已滿");return SkillStatus.FAILURE;}FakePlayerController.actionPack(bot).start(carpet.helpers.EntityPlayerActionPack.ActionType.USE,carpet.helpers.EntityPlayerActionPack.Action.once());}
+                        case "hand" -> {
+                            String item = str(args, "item", "");
+                            int requiredCount = num(args, "count", 1);
+                            if (item.isBlank() || requiredCount < 1) {
+                                c.setError("hand 需要 item 與正整數 count");
+                                return SkillStatus.FAILURE;
+                            }
+                            var inv = bot.getInventory();
+                            int found = -1;
+                            int total = 0;
+                            for (int slot = 0; slot < inv.getContainerSize(); slot++) {
+                                var stack = inv.getItem(slot);
+                                if (!stack.isEmpty() && com.carpetai.perception.WorldPerception.itemId(stack).equals(item)) {
+                                    total += stack.getCount();
+                                    if (found < 0) found = slot;
+                                }
+                            }
+                            if (total < requiredCount) {
+                                c.setError("背包物品數量不足: " + item + "，需要 " + requiredCount + "，目前 " + total);
+                                return SkillStatus.FAILURE;
+                            }
+                            if (found < 9) FakePlayerController.actionPack(bot).setSlot(found + 1);
+                            else {
+                                int selected = inv.getSelectedSlot();
+                                net.minecraft.world.item.ItemStack swap = inv.getItem(selected);
+                                inv.setItem(selected, inv.getItem(found));
+                                inv.setItem(found, swap);
+                            }
+                        }
+                        case "eat" -> {
+                            int foodLevel = bot.getFoodData().getFoodLevel();
+                            if (eatStartFood >= 0) {
+                                if (foodLevel > eatStartFood) {
+                                    FakePlayerController.actionPack(bot).stopAll();
+                                    done = true;
+                                    return SkillStatus.SUCCESS;
+                                }
+                                return SkillStatus.RUNNING;
+                            }
+                            if (foodLevel >= 18) {
+                                c.setError("飢餓值已達可進食門檻（18）");
+                                return SkillStatus.FAILURE;
+                            }
+                            var inv = bot.getInventory();
+                            int foodSlot = -1;
+                            for (int slot = 0; slot < inv.getContainerSize(); slot++) {
+                                if (!inv.getItem(slot).isEmpty() && isFood(com.carpetai.perception.WorldPerception.itemId(inv.getItem(slot)))) {
+                                    foodSlot = slot;
+                                    break;
+                                }
+                            }
+                            if (foodSlot < 0) {
+                                c.setError("背包沒有可辨識的食物");
+                                return SkillStatus.FAILURE;
+                            }
+                            if (foodSlot >= 9) {
+                                int selected = inv.getSelectedSlot();
+                                net.minecraft.world.item.ItemStack swap = inv.getItem(selected);
+                                inv.setItem(selected, inv.getItem(foodSlot));
+                                inv.setItem(foodSlot, swap);
+                                foodSlot = selected;
+                            }
+                            FakePlayerController.actionPack(bot).setSlot(foodSlot + 1);
+                            eatStartFood = foodLevel;
+                            FakePlayerController.actionPack(bot).start(carpet.helpers.EntityPlayerActionPack.ActionType.USE,
+                                    carpet.helpers.EntityPlayerActionPack.Action.continuous());
+                            return SkillStatus.RUNNING;
+                        }
                         case "attack" -> {String targetName=str(args,"target","");String targetUuid=str(args,"target_uuid","");var target=bot.level().getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class,bot.getBoundingBox().inflate(num(args,"radius",16)),e->e.isAlive()&&e!=bot&&(targetUuid.isBlank()||e.getUUID().toString().equalsIgnoreCase(targetUuid))&&(targetName.isBlank()||e.getName().getString().equalsIgnoreCase(targetName)||com.carpetai.perception.WorldPerception.entityTypeId(e).equals(targetName))).stream().min(java.util.Comparator.comparingDouble(bot::distanceToSqr)).orElse(null);if(target==null){c.setError("找不到指定攻擊目標: "+targetName+" "+targetUuid);return SkillStatus.FAILURE;}FakePlayerController.actionPack(bot).lookAt(target.getEyePosition());FakePlayerController.actionPack(bot).start(carpet.helpers.EntityPlayerActionPack.ActionType.ATTACK,carpet.helpers.EntityPlayerActionPack.Action.once());}
-                        case "use" -> {BlockPos pos=new BlockPos(num(args,"x",bot.blockPosition().getX()),num(args,"y",bot.blockPosition().getY()),num(args,"z",bot.blockPosition().getZ()));if(bot.level().getBlockState(pos).isAir()){c.setError("指定座標沒有可互動方塊: "+pos);return SkillStatus.FAILURE;}bot.gameMode.useItemOn(bot,bot.level(),bot.getMainHandItem(),net.minecraft.world.InteractionHand.MAIN_HAND,new net.minecraft.world.phys.BlockHitResult(pos.getCenter(),net.minecraft.core.Direction.UP,pos,false));}
+                        case "use" -> {
+                            BlockPos requested = new BlockPos(num(args,"x",bot.blockPosition().getX()), num(args,"y",bot.blockPosition().getY()), num(args,"z",bot.blockPosition().getZ()));
+                            if (!bot.level().hasChunkAt(requested) || bot.level().getBlockState(requested).isAir()) {
+                                c.setError("指定座標沒有可互動方塊: " + requested);
+                                return SkillStatus.FAILURE;
+                            }
+                            var hit = new net.minecraft.world.phys.BlockHitResult(
+                                    Vec3.atCenterOf(requested), net.minecraft.core.Direction.UP, requested, false);
+                            var result = bot.gameMode.useItemOn(
+                                    bot, bot.level(), bot.getMainHandItem(), net.minecraft.world.InteractionHand.MAIN_HAND, hit);
+                            if (!result.consumesAction()) {
+                                c.setError("指定方塊沒有接受互動: " + requested);
+                                return SkillStatus.FAILURE;
+                            }
+                        }
                         case "read_container", "inspect_container" -> {
                             BlockPos pos=new BlockPos(num(args,"x",bot.blockPosition().getX()),num(args,"y",bot.blockPosition().getY()),num(args,"z",bot.blockPosition().getZ()));
                             if(!bot.level().hasChunkAt(pos)){c.setError("容器所在區塊尚未載入: "+pos);return SkillStatus.FAILURE;}
@@ -140,7 +221,7 @@ public final class SkillPrimitives {
                                 if(toContainer==null){c.setError("direction 必須是 deposit 或 withdraw");return SkillStatus.FAILURE;}
                                 String itemFilter=str(args,"item","all");
                                 int requested=num(args,"count",-1);
-                                if(requested==0){c.setError("count 必須是正數或 -1（全部）");return SkillStatus.FAILURE;}
+                                if(requested==0||requested< -1){c.setError("count 必須是正數或 -1（全部）");return SkillStatus.FAILURE;}
                                 int destinationSlot=num(args,"slot",-1);
                                 int destinationSlotCount=toContainer?containerSlots:36;
                                 if(destinationSlot < -1||destinationSlot>=destinationSlotCount){c.setError("目標欄位超出範圍: slot="+destinationSlot+"，可用範圍為 -1 到 "+(destinationSlotCount-1));return SkillStatus.FAILURE;}

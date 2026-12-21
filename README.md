@@ -32,7 +32,7 @@ Start a Minecraft world/server with the mod, then open a terminal in this reposi
 python agent/agent.py
 ```
 
-The bridge defaults to `http://127.0.0.1:8765` and requires a shared `CARPET_AI_BRIDGE_TOKEN` of at least 32 characters. Set it in the Minecraft server process environment before starting the server, and add the same value to `agent/.env`. A browser or other local client must also send it in the `X-Carpet-AI-Token` header. The server rejects non-local `Origin` headers. Copy [`agent/.env.example`](agent/.env.example) to `agent/.env` if needed, then fill in the token and provider configuration. Keep `.env` private and never put API keys in the example file.
+The bridge defaults to `http://127.0.0.1:8765` and requires a shared `CARPET_AI_BRIDGE_TOKEN` of at least 32 characters. Set it in the Minecraft server process environment before starting the server, and add the same value to `agent/.env`. A browser or other local client must also send it in the `X-Carpet-AI-Token` header. The server rejects non-local `Origin` headers. Create `agent/.env` with the token and provider settings you need. Keep `.env` private and never commit API keys.
 
 In PowerShell, generate a token with `python -c "import secrets; print(secrets.token_hex(32))"`, set it in the current shell before launching the server with `$env:CARPET_AI_BRIDGE_TOKEN = "<generated-value>"`, and put the same value in `agent/.env`. A Minecraft launcher started from another process will not inherit that shell variable; configure the variable for the launcher process or the user environment before starting it. The default `/carpetai aiAgentRequireOp` setting is `true`, so only operators can trigger `@bot` chat requests unless an administrator changes that rule.
 

@@ -1,8 +1,11 @@
 name: hand
-description: Select a specified item from inventory
+description: Select a specified item from inventory after checking the requested total quantity
 params:
-  item: {type: string, default: "minecraft:bread"}
+  item: {type: string, required: true}
+  count: {type: int, default: 1}
 steps:
   - action: hand
-    args: {item: "${params.item}"}
+    args:
+      item: "${params.item}"
+      count: "${params.count}"
 
